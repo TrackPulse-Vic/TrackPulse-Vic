@@ -15,95 +15,83 @@
     along with this program.  If not, see <https://www.gnu.org/licenses/>.'''
 
 
-from calendar import c
-from math import e
-from numbers import Number
-import operator
-from shutil import ExecError
-import shutil
-import sqlite3
-from tracemalloc import stop
-from cycler import V
 from discord.ext import commands, tasks
 from discord import app_commands
 import discord
-import json
-import requests
 import asyncio
-import threading
-from datetime import datetime
-import time
+import builtins
 import csv
-import random
-from typing import Literal, Optional
-import typing
-from re import A
-import traceback
+import json
 import os
+import queue
+import random
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import typing
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal, Optional
+
 import git
 import pandas as pd
-import builtins
-
-# thing to make it work on all oses
-import sys
+import requests
+from aiohttp import web
+from dotenv import dotenv_values
+from PIL import Image
 
 from commands.NSWsearchtrain import NSWsearchTrainCommand
-from commands.logger.logqldtrain import logQLDtrain
 from commands.searchPhoto import searchTrainPhoto
 from commands.searchtrain import searchTrainCommand
 from commands.traintimleyfetcher import getchannelstocheck, seeWhereTrainsAre, trainTimleyFetcherAdd, trainTimleyFetcherList, trainTimleyFetcherRemove
-from photosubmissions.manager import addSubmission, getUserID, removeSubmission, returnQueue
+from photosubmissions.manager import getUserID, removeSubmission, returnQueue
 from utils.alias import setWebAlias
-from utils.aviationAPIs.airportdata import get_airport_data
 from utils.aviationAPIs.aircraftphoto import getplaneimage
 from utils.game.imageadder import acceptGuesserPhoto
 from utils.trainlogger.map.line_coordinates_log_train_map_pre_munnel import getTotalLines_pre_munnel
 from utils.trainlogger.map.line_coordinates_log_train_map_post_munnel import getTotalLines_post_munnel
-from utils.trainlogger.map.line_coordinates_log_sydney_tram_map import getTotalLines_sydney_tram
 from utils.vicrailphotosapi.accepter import acceptPhoto, webAddImage
-sys.stdout = sys.__stdout__ 
+sys.stdout = sys.__stdout__
 
-original_open = builtins.open
+# Make hard-coded Windows-style paths work on every OS. This is applied before the utils imports below.
+_original_open = builtins.open
+_original_mkdir = os.mkdir
+_original_listdir = os.listdir
 
-original_mkdir = os.mkdir
+
+def _normalise_path(path):
+    return str(path).replace('\\', os.sep).replace('/', os.sep)
+
+
 def custom_mkdir(path, mode=0o777):
-    if isinstance(path, str):
-        fixed_path = path.replace('\\', os.sep).replace('/', os.sep)
-    else:
-        fixed_path = str(path).replace('\\', os.sep).replace('/', os.sep)
-    # print(f"Creating dir: {fixed_path}", flush=True) 
-    return original_mkdir(fixed_path, mode)
-os.mkdir = custom_mkdir
+    return _original_mkdir(_normalise_path(path), mode)
 
-original_open = builtins.open
+
 def custom_open(file, *args, **kwargs):
-    if isinstance(file, str):
-        fixed_path = file.replace('\\', os.sep).replace('/', os.sep)
-        # print(f"Opening: {fixed_path}", flush=True)
-    else:
-        fixed_path = file
+    fixed_path = _normalise_path(file) if isinstance(file, str) else file
     try:
-        return original_open(fixed_path, *args, **kwargs)
+        return _original_open(fixed_path, *args, **kwargs)
     except FileNotFoundError as e:
-        script_dir = os.path.dirname(os.path.abspath(__file__))
-        alt_path = os.path.join(script_dir, fixed_path)
-        print(f"Trying alt path: {alt_path}", flush=True)
         try:
-            return original_open(alt_path, *args, **kwargs)
-        except:
+            alt_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), fixed_path)
+            print(f"Trying alt path: {alt_path}", flush=True)
+            return _original_open(alt_path, *args, **kwargs)
+        except (TypeError, OSError):
             raise e
-builtins.open = custom_open
 
-original_listdir = os.listdir
+
 def custom_listdir(path='.'):
-    if isinstance(path, str):
-        fixed_path = path.replace('\\', os.sep).replace('/', os.sep)
-    else:
-        fixed_path = str(path).replace('\\', os.sep).replace('/', os.sep)
-    print(f"Listing dir: {fixed_path}", flush=True)
-    return original_listdir(fixed_path)
+    return _original_listdir(_normalise_path(path))
+
+
+os.mkdir = custom_mkdir
+builtins.open = custom_open
 os.listdir = custom_listdir
 
 # Commands imports
@@ -111,7 +99,7 @@ from commands.help import helpCommand
 from commands.logexport import logExport
 
 # Utils imports
-from utils import healthcheck, trainset
+from utils import healthcheck
 from utils.directions import getDirectionName
 from utils.downloader import downloader_function
 from utils.favourites.viewer import *
@@ -153,7 +141,6 @@ from utils.locationfromid import *
 from utils.stationDisruptions import *
 from utils.stats.stats import *
 from utils.vlineTrickery import getVlineStopType
-import threading
 
 
 
@@ -164,130 +151,42 @@ print("""TrackPulse Vic Copyright (C) 2024  Billy Evans
     under certain conditions""")
 
 # Load data from text files to lists
+def read_lines(*path_parts, unique=False):
+    with open(os.path.join(*path_parts), 'r') as file:
+        lines = [line.strip() for line in file]
+    return list(dict.fromkeys(lines)) if unique else lines
 
-file = open('utils\\datalists\\lines.txt','r')
-lines_list = []
-for line in file:
-    line = line.strip()
-    lines_list.append(line)
-file.close()
 
-file = open('utils\\datalists\\types.txt','r')
-types_list = []
-for line in file:
-    line = line.strip()
-    types_list.append(line)
-file.close()
+lines_list = read_lines('utils', 'datalists', 'lines.txt')
+types_list = read_lines('utils', 'datalists', 'types.txt')
+NSWstations_list = read_lines('utils', 'datalists', 'nswstations.txt')
+NSWstops_list = read_lines('utils', 'datalists', 'nswstops.txt')
+Adelaidestations_list = read_lines('utils', 'datalists', 'adelaidestations.txt')
+Adelaidestops_list = read_lines('utils', 'datalists', 'adelaidestops.txt')
+Adelaidelines_list = read_lines('utils', 'datalists', 'adelaidelines.txt')
+Perthlines_list = read_lines('utils', 'datalists', 'perthlines.txt')
+Perthstations_list = read_lines('utils', 'datalists', 'perthstations.txt')
+busOps = read_lines('utils', 'datalists', 'busOps.txt')
+interchange_stations = read_lines('utils', 'datalists', 'interchangestations.txt')
+metro_stops = read_lines('utils', 'datalists', 'autogeneratedptvlists', 'metrostops.txt')
+tram_stops = read_lines('utils', 'datalists', 'autogeneratedptvlists', 'tramstops.txt')
+busroutes = read_lines('utils', 'datalists', 'busroutes.txt', unique=True)
+bus_stops = read_lines('utils', 'datalists', 'autogeneratedptvlists', 'busstops.txt')
+vline_stops = read_lines('utils', 'datalists', 'autogeneratedptvlists', 'vlinestops.txt')
+heritage_stations = read_lines('utils', 'datalists', 'heritagestations.txt')
 
-file = open('utils\\datalists\\nswstations.txt','r')
-NSWstations_list = []
-for line in file:
-    line = line.strip()
-    NSWstations_list.append(line)
-file.close()
 
-file = open('utils\\datalists\\nswstops.txt','r')
-NSWstops_list = []
-for line in file:
-    line = line.strip()
-    NSWstops_list.append(line)
-file.close()
+def read_text_file(path):
+    """Contents of a small flag file, or '' if it doesn't exist."""
+    try:
+        with open(path, 'r') as file:
+            return file.read().strip()
+    except FileNotFoundError:
+        return ''
 
-file = open('utils\\datalists\\adelaidestations.txt','r')
-Adelaidestations_list = []
-for line in file:
-    line = line.strip()
-    Adelaidestations_list.append(line)
-file.close()
-
-file = open('utils\\datalists\\adelaidestops.txt','r')
-Adelaidestops_list = []
-for line in file:
-    line = line.strip()
-    Adelaidestops_list.append(line)
-file.close()
-
-file = open('utils\\datalists\\adelaidelines.txt','r')
-Adelaidelines_list = []
-for line in file:
-    line = line.strip()
-    Adelaidelines_list.append(line)
-file.close()
-
-file = open('utils\\datalists\\perthlines.txt','r')
-Perthlines_list = []
-for line in file:
-    line = line.strip()
-    Perthlines_list.append(line)
-file.close()
-
-file = open('utils\\datalists\\perthstations.txt','r')
-Perthstations_list = []
-for line in file:
-    line = line.strip()
-    Perthstations_list.append(line)
-file.close()
-
-file = open('utils\\datalists\\busOps.txt','r')
-busOps = []
-for line in file:
-    line = line.strip()
-    busOps.append(line)
-file.close()
-
-file = open('utils\\datalists\\interchangestations.txt','r')
-interchange_stations = []
-for line in file:
-    line = line.strip()
-    interchange_stations.append(line)
-file.close()
-
-file = open('utils\\datalists\\autogeneratedptvlists\\metrostops.txt','r')
-metro_stops = []
-for line in file:
-    line = line.strip()
-    metro_stops.append(line)
-file.close()
-
-file = open('utils\\datalists\\autogeneratedptvlists\\tramstops.txt','r')
-tram_stops = []
-for line in file:
-    line = line.strip()
-    tram_stops.append(line)
-file.close()
-
-file = open('utils\\datalists\\busroutes.txt','r')
-busroutes = []
-for line in file:
-    line = line.strip()
-    if line not in busroutes:
-        busroutes.append(line)
-file.close()
-
-file = open('utils\\datalists\\autogeneratedptvlists\\busstops.txt','r')
-bus_stops = []
-for line in file:
-    line = line.strip()
-    bus_stops.append(line)
-file.close()
-
-file = open('utils\\datalists\\autogeneratedptvlists\\vlinestops.txt','r')
-vline_stops = []
-for line in file:
-    line = line.strip()
-    vline_stops.append(line)
-file.close()
-
-file = open('utils\\datalists\\heritagestations.txt','r')
-heritage_stations = []
-for line in file:
-    line = line.strip()
-    heritage_stations.append(line)
-file.close()
 
 # Create lists of stops
-metro_stations = metro_stops
-metro_stations = [station.replace(' Station','') for station in metro_stations]
+metro_stations = [station.replace(' Station','') for station in metro_stops]
 
 vline_stations = []
 for stop in vline_stops:
@@ -316,10 +215,8 @@ bus_coach_stops = sorted(set(bus_coach_stops))
 required_folders = ['utils/trainlogger/userdata','temp','cache','utils/trainlogger/userdata/adelaide-trains','utils/trainlogger/userdata/adelaide-trams','utils/trainlogger/userdata/sydney-trains','utils/trainlogger/userdata/sydney-trams','utils/trainlogger/userdata/canberra-trams','utils/trainlogger/userdata/perth-trains','utils/trainlogger/userdata/bus','utils/trainlogger/userdata/tram',
                     'utils/trainlogger/achievements/data','utils/train/images','utils/game/images','utils/game/scores','photosubmissions','logins','utils/favourites/data', 'utils/trainlogger/userdata/flights', 'utils/schedule/history', 'cache']
 for folder in required_folders:
-    if os.path.exists(folder) and os.path.isdir(folder):
-        print(f"{folder} exists")
-    else:
-        os.makedirs(folder)    
+    if not os.path.isdir(folder):
+        os.makedirs(folder, exist_ok=True)
         print(f'Created {folder}')
 
 
@@ -345,25 +242,23 @@ CITY_ROLE_DURATION_SECONDS = 21600 # six hors
 CITY_ROLE_DB_PATH = str((Path(__file__).resolve().parent / 'userdata' / 'city_role_panel.db'))
 
 bot = commands.Bot(command_prefix=commands.when_mentioned, intents=discord.Intents.default())
-log_channel = bot.get_channel(STARTUP_CHANNEL_ID)
 
 async def printlog(text):
     print(text)
     if len(str(text)) < 1000:
         log_channel = bot.get_channel(STARTUP_CHANNEL_ID)
-        await log_channel.send(text)
+        if log_channel is None:
+            return
+        try:
+            await log_channel.send(str(text))
+        except discord.HTTPException as e:
+            print(f'Could not send log message to Discord: {e}')
 
 # check if these things are on in the .env
-rareCheckerOn = False
-automatic_updates = False
 admin_users = [1002449671224041502, 780303451980038165, 634620519500480512, 581098452327464973, 637885403101396994, 997746009318891603, int(USER_ID)]
-if config['RARE_SERVICE_CHECKER'] == 'ON':
-    rareCheckerOn = True
-startupAchievements = False
-if config['STARTUP_REFRESH_ACHIEVEMENTS'] == 'ON':
-    startupAchievements = True
-if config['AUTOMATIC_UPDATES'] == 'ON':
-    automatic_updates = True
+rareCheckerOn = config.get('RARE_SERVICE_CHECKER') == 'ON'
+startupAchievements = config.get('STARTUP_REFRESH_ACHIEVEMENTS') == 'ON'
+automatic_updates = config.get('AUTOMATIC_UPDATES') == 'ON'
 if config['DEVS_TO_HAVE_ADMIN_ACCESS'] == 'OFF':
     admin_users = [int(USER_ID)]
 # settings
@@ -371,6 +266,7 @@ if config['DEVS_TO_HAVE_ADMIN_ACCESS'] == 'OFF':
 lineStatusOn = False
 
 MAINTENANCE_MODE = False
+restart_requested = False
 maintenance_message = "```Bot currently in Maintenance Mode, bot may go offline, commands may stop working midway through and games may randomly stop, will return to normal soon, hopefully at least```"
 maintenance_game_message = "```Bot currently in Maintenance Mode, this game may randomly end, will return to normal soon, hopefully at least```"
 
@@ -383,9 +279,26 @@ async def maintenance_game_func(ctx):
         await ctx.channel.send(maintenance_game_message)
 
 
+_background_tasks = set()
+
+
+def _background_task_done(task):
+    _background_tasks.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        exc = task.exception()
+        traceback.print_exception(type(exc), exc, exc.__traceback__)
+
+
+def run_in_background(coro):
+    """create_task that keeps a reference (so the task can't be garbage collected) and reports errors."""
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_task_done)
+    return task
+
+
 channel_game_status = {} # variable to store what channels are running the guessing game
 
-global traintoedit 
 traintoedit = None # var that will store the selected train in the db to edit.
 
 
@@ -405,18 +318,17 @@ favourites = CommandGroups(name='favourite')
 schedule = CommandGroups(name='schedule')
 
 async def download_csv(url, save_path):
-        response = requests.get(url)
-        
-        # Check if the request was successful
-        if response.status_code == 200:
-            with open(save_path, 'wb') as file:
-                file.write(response.content)
-            await printlog(f"CSV downloaded successfully and saved as {save_path}")
-        else:
-            raise Exception(f"Failed to download CSV. Status code: {response.status_code}")
-        
-# web server thing for recieving submissions
-from aiohttp import web
+    response = await asyncio.to_thread(requests.get, url, timeout=30)
+
+    # Check if the request was successful
+    if response.status_code == 200:
+        with open(save_path, 'wb') as file:
+            file.write(response.content)
+        await printlog(f"CSV downloaded successfully and saved as {save_path}")
+    else:
+        raise Exception(f"Failed to download CSV. Status code: {response.status_code}")
+
+# web server for receiving submissions
 
 async def handle_submission(request):
     data = await request.post()
@@ -504,17 +416,19 @@ async def stop_webserver():
 
 
 
+startup_complete = False
+
 @bot.event
 async def on_ready():
+    global startup_complete, uptime, MAINTENANCE_MODE
+    # on_ready fires again after every reconnect, so only do the setup once
+    if startup_complete:
+        return
+    startup_complete = True
+
     init_city_role_db()
     bot.add_view(CityRolePanelView())
 
-    # download the trainset data     
-    csv_url = "https://victorianrailphotos.com/api/trainsets.csv"
-    save_location = "utils/trainsets.csv"
-    # await printlog(f"Downloading trainset data from {csv_url} to {save_location}")
-    # await download_csv(csv_url, save_location)
-    
     channel = bot.get_channel(STARTUP_CHANNEL_ID)
 
     bot.tree.add_command(trainlogs)
@@ -529,7 +443,7 @@ async def on_ready():
     bot.tree.add_command(schedule)
 
     try:
-        await channel.send(f"""TrackPulse Vic Copyright (C) 2024  Billy Evans
+        await channel.send("""TrackPulse Vic Copyright (C) 2024  Billy Evans
         This program comes with ABSOLUTELY NO WARRANTY.
         This is free software, and you are welcome to redistribute it
         under certain conditions""")
@@ -544,91 +458,81 @@ async def on_ready():
 
     if CITY_ROLE_PANEL_ENABLED and not city_role_expiry_loop.is_running():
         city_role_expiry_loop.start()
-    
+
     if not trainTimleyCheckerLoop.is_running():
         trainTimleyCheckerLoop.start()  # Start the train timley checker loop
-    
+
     try:
         if not task_loop.is_running():
             task_loop.start()
-    except:
+    except Exception:
         await printlog("WARNING: Rare train checker is not enabled!")
         await channel.send(f"WARNING: Rare train checker is not enabled! <@{USER_ID}>")
 
     if not healthcheck_ping_loop.is_running():
         healthcheck_ping_loop.start()
-    
+
     # Refresh all users
     if startupAchievements:
-        channel_id = int(config['STARTUP_CHANNEL_ID'])  # Convert string to integer
+        channel_id = int(config['STARTUP_CHANNEL_ID'])
         response_channel = bot.get_channel(channel_id)
-        
+
         if response_channel is None:
             await printlog(f"Error: Could not find channel with ID {channel_id}")
             return
-        
+
         response = await response_channel.send('Checking log achievements for all users...')
-        
+
         user_files = os.listdir('utils/trainlogger/userdata')
         csv_files = [f for f in user_files if f.endswith('.csv')]
-        
+
         for csv_file in csv_files:
             username = csv_file[:-4]  # Remove .csv extension
             await response.edit(content=f'Checking achievements for {username}...')
             await addAchievement(username, channel_id, f'<@{username}>')
-        
-        mode = 'guesser'
-        filepath = f"utils/game/scores/{mode}.csv"
-        new_achievements = []
 
         await response.edit(content='Finished checking log achievements for all users')
         response = await response_channel.send('Checking game achievements for all users...')
 
-        with open(filepath, mode='r', newline='') as csvfile:
+        with open('utils/game/scores/guesser.csv', mode='r', newline='') as csvfile:
             csv_reader = csv.reader(csvfile)
             for row in csv_reader:
-                if row != ['username','id','wins','losses']:
-                    username = row[1]
-                    await response.edit(content=f'Checking game achievements for {username}...')
-                    
-                    #send achievement message
-                    new = checkGameAchievements(username)
-                    for achievement in new:
-                        info = getAchievementInfo(achievement)
-                        embed = discord.Embed(title='Achievement unlocked!', color=achievement_colour)
-                        embed.add_field(name=info['name'], value=f"{info['description']}\n\n View all your achievements: </achievements view:1327085604789551134>")
-                        await channel.send(f'<@{username}>',embed=embed)
-                
+                if len(row) < 2 or row == ['username','id','wins','losses']:
+                    continue
+                username = row[1]
+                await response.edit(content=f'Checking game achievements for {username}...')
+
+                #send achievement message
+                new = checkGameAchievements(username)
+                for achievement in new:
+                    info = getAchievementInfo(achievement)
+                    embed = discord.Embed(title='Achievement unlocked!', color=achievement_colour)
+                    embed.add_field(name=info['name'], value=f"{info['description']}\n\n View all your achievements: </achievements view:1327085604789551134>")
+                    await channel.send(f'<@{username}>',embed=embed)
+
         await response.edit(content='Finished checking game achievements for all users')
 
     # uptime
-    global uptime
     uptime = int(time.time())
-    healthcheck.pinghealthcheck() # ping to the monitoring thing
-    
+    await asyncio.to_thread(healthcheck.pinghealthcheck) # ping to the monitoring thing
+
     # start webserver
-    bot.loop.create_task(start_webserver())
+    run_in_background(start_webserver())
 
-    
     # restart or normal start
-    file = open('restart.txt','r')
-    file = file.read()
-
-    if file == '':
+    restart_channel_id = read_text_file('restart.txt')
+    if restart_channel_id == '':
         await printlog("Bot started")
     else:
         await printlog("Bot restarted")
-        channel = bot.get_channel(int(file))
-        await channel.send("Bot restarted")
+        restart_channel = bot.get_channel(int(restart_channel_id))
+        if restart_channel is not None:
+            await restart_channel.send("Bot restarted")
         with open('restart.txt', 'w') as file:
             file.write('')
 
     # maintenance mode
-    global MAINTENANCE_MODE
-    file = open('maintenance.txt','r')
-    file = file.read()
-
-    if file == '':
+    if read_text_file('maintenance.txt') == '':
         await printlog("Bot in normal conditions")
         MAINTENANCE_MODE = False
     else:
@@ -636,8 +540,10 @@ async def on_ready():
         MAINTENANCE_MODE = True
 
 # achievement awarder  check achievements
-async def addAchievement(userid, channel, mention, username):
+async def addAchievement(userid, channel, mention, username=None):
     channel = bot.get_channel(channel)
+    if username is None:
+        username = userid
     path = f"utils/trainlogger/userdata/{userid}.csv"
     if not os.path.exists(path):
         new = checkAchievements(username, userid)
@@ -972,12 +878,7 @@ async def city_role_expiry_loop():
 
 
 # Rare train finder
-async def check_rare_trains_in_thread():
-    rare_trains = checkRareTrainsOnRoute()
-    asyncio.run_coroutine_threadsafe(log_rare_trains(rare_trains), bot.loop)
-
 async def log_rare_trains(rare_trains):
-    log_channel = bot.get_channel(RARE_SERVICE_CHANNEL_ID)
     channel = bot.get_channel(RARE_SERVICE_CHANNEL_ID)
 
     if rare_trains:
@@ -996,14 +897,14 @@ async def log_rare_trains(rare_trains):
         try:
             await channel.send(embed=embed)
             with open('logs.txt', 'a') as file:
-                file.write(f"Sent rare trains")
+                file.write("Sent rare trains\n")
         except discord.HTTPException:
             await channel.send("Embed too big! There are many trains on the wrong line. Check ANYTRIP.")
             with open('logs.txt', 'a') as file:
-                file.write(f"Sent rare trains but it was too long")
+                file.write("Sent rare trains but it was too long\n")
         await channel.send('<@&1227171023795781694> Trains found on lines they are not normally on!\n`Due to errors in the TV api data out of our control, some data may be inaccurate.`')
     else:
-        await log_channel.send("None found")
+        await channel.send("None found")
 
 # async def check_lines_in_thread():
 #     asyncio.run_coroutine_threadsafe(checklines(), bot.loop)
@@ -1013,48 +914,49 @@ async def log_rare_trains(rare_trains):
 @tasks.loop(minutes=10)
 async def task_loop():
     # update status
-    totalLogs = getTotalTrips()
+    totalLogs = await asyncio.to_thread(getTotalTrips)
 
     try:
         await printlog(f"Updating bot status, total logs = `{totalLogs}`")
-    except Exception as e:
-        healthcheck.pinghealthcheck(fail=True)
-        
+    except Exception:
+        await asyncio.to_thread(healthcheck.pinghealthcheck, fail=True)
+
     await bot.change_presence(activity=discord.CustomActivity(name=f'{totalLogs:,} trips logged'))
     try:
         # write totalLogs to a csv with current date time in iso format
-            with open('utils/trainlogger/totalLogs.csv', 'a', newline='') as file:
-                writer = csv.writer(file)
-                writer.writerow([totalLogs, datetime.now().isoformat()])
+        with open('utils/trainlogger/totalLogs.csv', 'a', newline='') as file:
+            writer = csv.writer(file)
+            writer.writerow([totalLogs, datetime.now().isoformat()])
     except Exception as e:
         await printlog(f'Error writing totalLogs to CSV: {e}')
-    
-    if rareCheckerOn:
-        log_channel = bot.get_channel(RARE_SERVICE_CHANNEL_ID)
-        await log_channel.send("Checking for trains on lines they aren't meant for")
-        with open('logs.txt', 'a') as file:
-            file.write(f"Checking for rare trains")
 
-        # Create a new thread to run checkRareTrainsOnRoute
-        thread = threading.Thread(target=check_rare_trains_in_thread)
-        thread.start()
+    if rareCheckerOn:
+        rare_channel = bot.get_channel(RARE_SERVICE_CHANNEL_ID)
+        await rare_channel.send("Checking for trains on lines they aren't meant for")
+        with open('logs.txt', 'a') as file:
+            file.write("Checking for rare trains\n")
+
+        try:
+            rare_trains = await asyncio.to_thread(checkRareTrainsOnRoute)
+            await log_rare_trains(rare_trains)
+        except Exception:
+            traceback.print_exc()
     else:
         print("Rare checker not enabled!")
 
 
 @tasks.loop(seconds=60)
 async def healthcheck_ping_loop():
-    healthcheck.pinghealthcheck()
+    await asyncio.to_thread(healthcheck.pinghealthcheck)
 
 
-global secondLoop
 secondLoop = True
 
 @tasks.loop(minutes=5)
 async def trainTimleyCheckerLoop():
-    # Run the train location checking in a background task so it doesn't block the bot
+    global secondLoop
+
     async def run_checker():
-        global secondLoop
         await printlog('Starting the train timley checker certified software solution!')
         channels = getchannelstocheck()
         trains = []
@@ -1076,11 +978,8 @@ async def trainTimleyCheckerLoop():
                         channelID = bot.get_channel(int(channel[0]))
                         try:
                             await channelID.send(f"{train[0]} is not currently running")
-                        except:
-                            try:
-                                print(f'couldnt send message to {channelID}')
-                            except:
-                                print('couldnt send th message to the channel id which i also cant fucking say cause it is also broken ffs')
+                        except Exception:
+                            print(f"Couldn't send message to channel {channel[0]}")
                     else:
                         print(f'{train[0]} not {channel[1]}')
             else:
@@ -1110,21 +1009,19 @@ async def trainTimleyCheckerLoop():
                             channelID = bot.get_channel(int(channel[0]))
                             try:
                                 await channelID.send(embed=embed, file=image)
-                            except:
-                                try:
-                                    print(f'Couldnt sent message to {channelID}')
-                                    print(f'Couldnt sent message to {channelID.id}')
-                                except:
-                                    print('Couldnt sent message to the channel id which i also cant fucking say cause it is also broken ffs')
+                            except Exception:
+                                print(f"Couldn't send message to channel {channel[0]}")
                         else:
                             print(f'{train[4]} not {channel[1]}')
                 else:
                     print(f'Skipping embed for {train[4]} as secondLoop is False')
 
-    # Start the checker as a background task
-    await run_checker()
+    # An error in one run shouldn't kill the loop (tasks.loop stops permanently on unhandled errors)
+    try:
+        await run_checker()
+    except Exception:
+        traceback.print_exc()
     # Toggle secondLoop after all processing is complete
-    global secondLoop
     secondLoop = not secondLoop
             
 
@@ -1189,7 +1086,7 @@ async def help(ctx, category: app_commands.Choice[str] = None, command:str=None)
         app_commands.Choice(name="Werribee", value="Werribee"),
     ]
 )
-async def line_info(ctx, line: str):
+async def line_disruptions(ctx, line: str):
     await ctx.response.defer()
     log_command(ctx.user.id, 'line_info')
 
@@ -1343,7 +1240,7 @@ async def route(ctx, mode: str, number: int):
 # train Photo search
 @search.command(name="train-photo", description="Search Victorianrailphotos.com")
 @app_commands.describe(number="Carriage number", search_set="Search for photos of all carriages in the set.")
-async def line_info(ctx, number: str, search_set:bool=False):
+async def train_photo_search(ctx, number: str, search_set:bool=False):
     log_command(ctx.user.id, 'train-photo')
     await searchTrainPhoto(ctx, number, search_set)
 
@@ -1409,7 +1306,7 @@ async def stationphoto(ctx, station:str):
             # await ctx.edit_original_response(content=f'No photos found for {station.title()}')
             
         await ctx.edit_original_response(embed=embed)
-    asyncio.create_task(searchstationpic())
+    run_in_background(searchstationpic())
     await maintenance_func(ctx)
  
 # myki fare calculator   
@@ -1464,7 +1361,7 @@ async def calculate_fair(ctx, start_zone:int, end_zone:int):
             await ctx.edit_original_response(content='Invalid information. Please try again.')
             await printlog(e)
             
-    asyncio.create_task(calc())
+    run_in_background(calc())
     await maintenance_func(ctx)
             
 
@@ -1538,9 +1435,8 @@ async def viewmykis(ctx, encriptionpassword: str):
 @app_commands.describe(search="search")
 @app_commands.allowed_installs(guilds=True, users=True)
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
-async def line_info(ctx, search: str):
+async def wongm_search(ctx, search: str):
     log_command(ctx.user.id, 'wongm-search')
-    channel = ctx.channel
     await printlog(f"removing spaces in search {search}")
     spaces_removed = search.replace(' ', '%20')
     await printlog(spaces_removed)
@@ -1761,7 +1657,7 @@ async def runidsearch(ctx, number:str, mode:str='metro'):
     # Run transportVicSearch in a separate thread
         
         
-    asyncio.create_task(addmap())
+    run_in_background(addmap())
             # loop = asyncio.get_event_loop()
             # task = loop.create_task(transportVicSearch_async(ctx, train.upper(), embed, embed_update))
             # await task
@@ -1773,7 +1669,6 @@ async def runidsearch(ctx, number:str, mode:str='metro'):
 async def tramsearch(ctx, tram: str):
     await ctx.response.defer()
     log_command(ctx.user.id, 'tram-search')
-    channel = ctx.channel
     type = tramType(tram)
 
     await printlog(f'Set: {tram}')
@@ -1833,7 +1728,7 @@ async def tramsearch(ctx, tram: str):
                     tripinfo += f"Route: {route_id} \n"
             embed.add_field(name="Current trip(s)", value=tripinfo,inline=False)
         except:
-            await printlog(f'notrunning tram')
+            await printlog('notrunning tram')
         if type !='G-Class':
             embed.add_field(name="Deloyments", value=f"[transportvic.me](<https://transportvic.me/tram/tracker/fleet?fleet={tram}>)", inline=False)
         imageURL, credits = getTramImage(tram.upper())
@@ -1900,7 +1795,7 @@ async def bussearchcommand(ctx, bus: str, operator:str='Unknown'):
 
     except Exception as e:
         print(f'Error finding bus: {e}')
-        await ctx.edit_original_response(content=f"can not find that bus in list")
+        await ctx.edit_original_response(content="can not find that bus in list")
     await maintenance_func(ctx)
 
 @bot.tree.command(name="import-bus-tram-data", description="ADMIN ONLY Import csv data for search bus and tram")
@@ -1919,9 +1814,9 @@ async def importbustram(ctx, mode:str, file:discord.Attachment):
                 await ctx.edit_original_response(content="Invalid file format! Make sure you're uploading a CSV file.")
                 return
             if mode == 'bus':
-                save_path = f'utils/bussets.csv'
+                save_path = 'utils/bussets.csv'
             elif mode == 'tram':
-                save_path = f'utils/tramsets.csv'
+                save_path = 'utils/tramsets.csv'
             shutil.copy(f'temp/{file.filename}', save_path)  
             await ctx.edit_original_response(content=f"Successfully imported data for {mode} to `{save_path}`")
             await printlog(f"Successfully imported data for {mode} to `{save_path}`")
@@ -2023,9 +1918,9 @@ async def time_autocompletion(
     suggestions = []
     
     # Add matching time
-    for time in times:
-        if current.lower() in time.lower():
-            suggestions.append(app_commands.Choice(name=time, value=time))
+    for t in times:
+        if current.lower() in t.lower():
+            suggestions.append(app_commands.Choice(name=t, value=t))
     return suggestions[:25]
 
 @bot.tree.command(name="departures", description="Upcoming departures for a stop")
@@ -2061,7 +1956,6 @@ async def time_autocompletion(
 # test
 async def departures(ctx, stop: str, time:str="none", line:str='all'):
     async def nextdeps(station, time):
-        channel = ctx.channel
         await ctx.response.defer()
         log_command(ctx.user.id, 'departures-search')
         station = station.strip('⭐ ')
@@ -2267,7 +2161,7 @@ async def departures(ctx, stop: str, time:str="none", line:str='all'):
                 elif mode in ['1', '2']: 
                     embed.add_field(name=f"{route_number} to {desto}", value=f"\nDeparting {depTime} ({convert_iso_to_unix_time(scheduled_departure_utc,'short-time')})\nRun `{run_ref}`") 
                 elif mode == '3':
-                    embed.add_field(name=f"dsddsds", value=f"\nDeparting {depTime} ({convert_iso_to_unix_time(scheduled_departure_utc,'short-time')})\nRun `{run_ref}`")
+                    embed.add_field(name="dsddsds", value=f"\nDeparting {depTime} ({convert_iso_to_unix_time(scheduled_departure_utc,'short-time')})\nRun `{run_ref}`")
                     
                 fields = fields + 1
                 if fields == 9:
@@ -2300,7 +2194,7 @@ async def departures(ctx, stop: str, time:str="none", line:str='all'):
                 embed.set_thumbnail(url=image)  
                 embed.set_footer(text=f"V/Line departures are unavailable | Photo by {getPhotoCredits(station)}")       
             else:
-                embed.set_footer(text=f"V/Line departures are unavailable")
+                embed.set_footer(text="V/Line departures are unavailable")
         
         try:
             await ctx.edit_original_response(embed=embed, content='')     
@@ -2309,7 +2203,7 @@ async def departures(ctx, stop: str, time:str="none", line:str='all'):
             await printlog(f'ErROR: {e}') 
             await printlog(traceback.format_exc())  
     
-    asyncio.create_task(nextdeps(stop, time))
+    run_in_background(nextdeps(stop, time))
     await maintenance_func(ctx)
     
     
@@ -2341,11 +2235,11 @@ async def search(ctx, search:str, type:str, maximum_responses:int=3):
                 tram_list = []
                 bus_list = []
                 coach_list = []
-                train_embed = f""
-                vline_embed = f""
-                tram_embed = f""
-                bus_embed = f""
-                coach_embed = f""
+                train_embed = ""
+                vline_embed = ""
+                tram_embed = ""
+                bus_embed = ""
+                coach_embed = ""
                 for stop in data['stops']:
                     stop_name = stop['stop_name']
                     stop_id = stop['stop_id']
@@ -2418,11 +2312,11 @@ async def search(ctx, search:str, type:str, maximum_responses:int=3):
                 tram_list = []
                 bus_list = []
                 coach_list = []
-                train_embed = f""
-                vline_embed = f""
-                tram_embed = f""
-                bus_embed = f""
-                coach_embed = f""
+                train_embed = ""
+                vline_embed = ""
+                tram_embed = ""
+                bus_embed = ""
+                coach_embed = ""
                 for route in data['routes']:
                     route_name = route['route_name']
                     route_id = route['route_id']
@@ -2494,11 +2388,11 @@ async def search(ctx, search:str, type:str, maximum_responses:int=3):
                 
         try:
             await ctx.edit_original_response(embed=embed)
-        except Exception as e:
+        except Exception:
             await printlog('Too many characters because "maximum_responses" was set to high.')
             await ctx.edit_original_response(content='''"maximum_responses" set too high, try a lower number. If you're using the myki outlet mode, the maximum is 25.''')
             return
-    asyncio.create_task(ptvsearch(search))
+    run_in_background(ptvsearch(search))
     await maintenance_func(ctx)
         
 
@@ -2685,12 +2579,6 @@ async def game(ctx,rounds: int = 1, line:str='all', ultrahard: bool=False):
                 return m.channel == channel and m.author != bot.user and m.content.startswith(f'<@{bot.user.id}>')
             try:
                 correct = False
-                if ultrahard:
-                    gameType = 'ultrahard'
-                else:
-                    gameType = 'guesser'
-                
-                
                 while not correct:
                     # Wait for user's response in the same channel
                     user_response = await bot.wait_for('message', check=check, timeout=30.0)
@@ -2727,7 +2615,7 @@ async def game(ctx,rounds: int = 1, line:str='all', ultrahard: bool=False):
                                 roundResponse = True
                         elif user_response.content.lower() == f'<@{bot.user.id}> stop':
                             if user_response.author.id == ctx.user.id or user_response.author.id in admin_users :
-                                await ctx.channel.send(f"Game ended.")
+                                await ctx.channel.send("Game ended.")
                                 log_command(user_response.author.id, 'game-station-guesser-stop')
                                 embed = discord.Embed(title=f"Game Summary | {setLine}")
                                 embed.add_field(name="Rounds played", value=f'{skippedGames} skipped, {rounds} total.', inline=True)
@@ -2764,7 +2652,7 @@ async def game(ctx,rounds: int = 1, line:str='all', ultrahard: bool=False):
                           
             except asyncio.TimeoutError:
                 if ultrahard:
-                    await ctx.channel.send(f"Times up. Answers are not revealed in ultrahard mode.")
+                    await ctx.channel.send("Times up. Answers are not revealed in ultrahard mode.")
                 else:
                     await ctx.channel.send(f"Times up. The answer was ||{station.title()}||")
             finally:
@@ -2797,11 +2685,11 @@ async def game(ctx,rounds: int = 1, line:str='all', ultrahard: bool=False):
 
     # Run the game in a separate task
     try:
-        asyncio.create_task(run_game())
+        run_in_background(run_game())
     except Exception as e:
         await printlog(f'GUESSER ERROR: {e}')
         await ctx.channel.send(f'An error has occurred\n```{e}```')
-        await log_channel.send(f'Error: ```{e}```\n with guesser run ran by {ctx.user.mention}\n<@{USER_ID}>')
+        await printlog(f'Error: ```{e}```\n with guesser run ran by {ctx.user.mention}\n<@{USER_ID}>')
 
 
 
@@ -2820,7 +2708,6 @@ async def game(ctx,rounds: int = 1, line:str='all', ultrahard: bool=False):
 ])
 async def lb(ctx, game:str, scope:str='global'):
     log_command(ctx.user.id, 'view-leaderboard')
-    channel = ctx.channel
     try:
         guild = bot.get_guild(ctx.guild.id)
     except AttributeError:
@@ -3006,7 +2893,7 @@ async def testthing(ctx, rounds: int = 1, direction: str = 'updown', line:str='a
                                 await ctx.channel.send(f"{user_response.author.mention} you can only skip the round if you were the one who started it.")
                         elif user_response.content.lower() == f'<@{bot.user.id}> stop':
                             if user_response.author.id == ctx.user.id or user_response.author.id in admin_users :
-                                await ctx.channel.send(f"Game ended.")
+                                await ctx.channel.send("Game ended.")
                                 log_command(user_response.author.id, 'game-station-order-stop')
                                 embed = discord.Embed(title=f"Game Summary | {setLine}")
                                 embed.add_field(name="Rounds played", value=f'{skippedGames} skipped, {rounds} total.', inline=True)
@@ -3090,7 +2977,7 @@ async def testthing(ctx, rounds: int = 1, direction: str = 'updown', line:str='a
             await addGameAchievement(user.name,ctx.channel.id,user.mention)
             
     # Run the game in a separate task
-    asyncio.create_task(run_game(line))
+    run_in_background(run_game(line))
 
 
 
@@ -3142,7 +3029,7 @@ async def hangman(ctx, rounds: int = 1, attempts: int = 10):
             for letter in station.replace(" ", ""):
                 guessed = guessed + "- "
 
-            failed = f""
+            failed = ""
 
             incorrectGuesses = 0
 
@@ -3207,7 +3094,7 @@ async def hangman(ctx, rounds: int = 1, attempts: int = 10):
                                 await ctx.channel.send(f"{user_response.author.mention} you can only skip the round if you were the one who started it.")
                         elif user_response.content.lower() == f'<@{bot.user.id}> stop':
                             if user_response.author.id == ctx.user.id or user_response.author.id in admin_users :
-                                await ctx.channel.send(f"Game ended.")
+                                await ctx.channel.send("Game ended.")
                                 log_command(user_response.author.id, 'game-station-hangman-stop')
                                 embed = discord.Embed(title=f"Game Summary | {setLine}")
                                 embed.add_field(name="Rounds played", value=f'{skippedGames} skipped, {rounds} total.', inline=True)
@@ -3286,7 +3173,7 @@ async def hangman(ctx, rounds: int = 1, attempts: int = 10):
             await addGameAchievement(user.name,ctx.channel.id,user.mention, game='hangman')
             
     # Run the game in a separate task
-    asyncio.create_task(run_game(line))
+    run_in_background(run_game('all'))
 
 async def station_autocompletion(
     interaction: discord.Interaction,
@@ -3329,7 +3216,6 @@ async def type_autocompletion(
 # Train logger
 async def logtrain(ctx, line:str, number:str, start:str, end:str, date:str='today', type:str='auto', notes:str=None, hidemessage:bool=False):
     await maintenance_func(ctx)
-    channel = ctx.channel
     await ctx.response.defer(ephemeral=hidemessage)
     log_command(ctx.user.id, 'log-train')
     await printlog(date)
@@ -3407,11 +3293,11 @@ async def logtrain(ctx, line:str, number:str, start:str, end:str, date:str='toda
 
         # Station Code Converter
         if len(start) == 3:
-            printlog("converting start from station code")
-            start = station_codes[start.upper()]
+            await printlog("converting start from station code")
+            start = station_codes.get(start.upper(), start)
         if len(end) == 3:
-            printlog("converting end from station code")
-            end = station_codes[end.upper()]
+            await printlog("converting end from station code")
+            end = station_codes.get(end.upper(), end)
                 
             
         # Add train to the list
@@ -3496,12 +3382,12 @@ async def logtrain(ctx, line:str, number:str, start:str, end:str, date:str='toda
         embed.set_footer(text=footer)
         
         await ctx.edit_original_response(embed=embed)
-        await addAchievement(ctx.user.name, ctx.channel.id, ctx.user.mention)
+        await addAchievement(ctx.user.id, ctx.channel.id, ctx.user.mention, ctx.user.name)
 
         
                         
     # Run in a separate task
-    asyncio.create_task(log(notes,ctx,line, number, start, end, date, type))
+    run_in_background(log(notes,ctx,line, number, start, end, date, type))
 
     
 #thing to delete the stuff
@@ -3570,7 +3456,7 @@ async def deleteLog(ctx, mode:str, id:str='LAST'):
                 
         dataToDelete = universalReadRow(ctx.user.id, ctx.user.name, idformatted, mode)
         if dataToDelete in ['no data at all', 'no data for user']:
-            await ctx.response.send_message(f'You have no logs you can delete!', ephemeral=True)
+            await ctx.response.send_message('You have no logs you can delete!', ephemeral=True)
             return
         elif dataToDelete == 'invalid id did not show up':
             await ctx.response.send_message(f'Invalid log ID entered: `{idformatted}`. You can find the ID of a log to delete by using </log view:1289843416628330506>.', ephemeral=True)
@@ -3588,7 +3474,7 @@ async def deleteLog(ctx, mode:str, id:str='LAST'):
     idformatted = None  
     dataToDelete = None
     
-    asyncio.create_task(deleteLogFunction())
+    run_in_background(deleteLogFunction())
     
 # log editor
 @trainlogs.command(name='edit',description='Edit a logged trip')
@@ -3607,7 +3493,7 @@ async def deleteLog(ctx, mode:str, id:str='LAST'):
 @app_commands.autocomplete(end=station_autocompletion)
 @app_commands.autocomplete(line=line_autocompletion)
 @app_commands.autocomplete(type=type_autocompletion)
-async def editrow(ctx, id:str, mode:str='train', line:str='nochange', number:str='nochange', start:str='nochange', end:str='nochange', date:str='nochange', type:str='auto', notes:str='nochange'):
+async def edit_train_row(ctx, id:str, mode:str='train', line:str='nochange', number:str='nochange', start:str='nochange', end:str='nochange', date:str='nochange', type:str='auto', notes:str='nochange'):
     await ctx.response.defer()
     await maintenance_func(ctx)
     log_command(ctx.user.id, 'edit-row')
@@ -3656,13 +3542,13 @@ async def editrow(ctx, id:str, mode:str='train', line:str='nochange', number:str
     # Station Codes adaptation
     if start != 'nochange':
         if len(start) == 3:
-            printlog("converting start from station code")
-            start = station_codes[start.upper()]
+            await printlog("converting start from station code")
+            start = station_codes.get(start.upper(), start)
 
     if end != 'nochange':
             if len(end) == 3:
-                printlog("converting start from station code")
-                end = station_codes[end.upper()]
+                await printlog("converting end from station code")
+                end = station_codes.get(end.upper(), end)
 
 
     result = editRow(userid, username, idformatted, mode,line,number,start,end,savedate,type,notes)
@@ -3719,7 +3605,6 @@ async def station_autocompletion(
 async def logtram(ctx, route:str, number: str, start:str, end:str, date:str='today', notes:str=None, hidemessage:bool=False):
     await ctx.response.defer(ephemeral=hidemessage)
     await maintenance_func(ctx)
-    channel = ctx.channel
     await printlog(date)
     async def log(notes):
         log_command(ctx.user.id, 'log-tram')
@@ -3782,7 +3667,7 @@ async def logtram(ctx, route:str, number: str, start:str, end:str, date:str='tod
         
                 
     # Run in a separate task
-    asyncio.create_task(log(notes))
+    run_in_background(log(notes))
     
     
     
@@ -3848,7 +3733,6 @@ async def NSWstation_autocompletion(
 ])
 # SYdney train logger nsw train
 async def logNSWTrain(ctx,  line:str, number: str, start:str, end:str, type:str='auto', date:str='today', hidemessage:bool=False):
-    channel = ctx.channel
     await ctx.response.defer(ephemeral=hidemessage)
     await maintenance_func(ctx)
     async def log(type):
@@ -3900,7 +3784,7 @@ async def logNSWTrain(ctx,  line:str, number: str, start:str, end:str, type:str=
         
                 
     # Run in a separate task
-    asyncio.create_task(log(type))
+    run_in_background(log(type))
 
 # sydney train logger
 async def NSWstation_autocompletion(
@@ -3942,7 +3826,6 @@ async def Adelaideline_autocompletion(
 
 # Adelaide train logger journey beyond too
 async def logSATrain(ctx, line:str, number: str, start:str, end:str, date:str='today', hidemessage:bool=False):
-    channel = ctx.channel
     log_command(ctx.user.id, 'log-adelaide-train')
     await printlog(date)
     await maintenance_func(ctx)
@@ -3997,11 +3880,11 @@ async def logSATrain(ctx, line:str, number: str, start:str, end:str, date:str='t
         embed.set_footer(text=f"Log ID #{id}")
 
         await ctx.response.send_message(embed=embed)
-        await addAchievement(ctx.user.name, ctx.channel.id, ctx.user.mention)
+        await addAchievement(ctx.user.id, ctx.channel.id, ctx.user.mention, ctx.user.name)
 
                 
     # Run in a separate task
-    asyncio.create_task(log())
+    run_in_background(log())
 
 
 # Adelaide tram logger
@@ -4032,7 +3915,6 @@ async def Adelaidestop_autocompletion(
 ])
 # SYdney tram logger nsw tram
 async def logSATram(ctx, line:str, number: str, type:str, start:str, end:str, date:str='today', hidemessage:bool=False):
-    channel = ctx.channel
     await printlog(date)
     await maintenance_func(ctx)
     async def log():
@@ -4078,7 +3960,7 @@ async def logSATram(ctx, line:str, number: str, type:str, start:str, end:str, da
         
                 
     # Run in a separate task
-    asyncio.create_task(log())
+    run_in_background(log())
 
 # Perth logger
 async def Perthstation_autocompletion(
@@ -4109,7 +3991,6 @@ async def Perthline_autocompletion(
 
 # Perth logger
 async def logPerthTrain(ctx, number: str, line:str, start:str, end:str, date:str='today', hidemessage:bool=False):
-    channel = ctx.channel
     log_command(ctx.user.id, 'log-perth-train')
     await printlog(date)
     await maintenance_func(ctx)
@@ -4172,7 +4053,7 @@ async def logPerthTrain(ctx, number: str, line:str, start:str, end:str, date:str
         
                 
     # Run in a separate task
-    asyncio.create_task(log())
+    run_in_background(log())
 
 # plane logger
 @trainlogs.command(name="flight", description="Log a Flight you have been on")
@@ -4248,7 +4129,7 @@ async def logFlght(ctx, registration:str, type:str, start:str, end:str, airline:
         
                 
     # Run in a separate task
-    asyncio.create_task(log())
+    run_in_background(log())
 
 async def NSWstop_autocompletion(
     interaction: discord.Interaction,
@@ -4279,7 +4160,6 @@ async def NSWstop_autocompletion(
 ])
 # SYdney tram logger nsw tram
 async def logNSWTram(ctx, line:str, number: str, type:str, start:str, end:str, date:str='today', hidemessage:bool=False):
-    channel = ctx.channel
     await printlog(date)
     await maintenance_func(ctx)
     async def log():
@@ -4325,7 +4205,7 @@ async def logNSWTram(ctx, line:str, number: str, type:str, start:str, end:str, d
         
                 
     # Run in a separate task
-    asyncio.create_task(log())
+    run_in_background(log())
     
 @trainlogs.command(name="canberra-tram", description="Log a Canberra Tram/Light Rail trip you have been on")
 @app_commands.describe(number = "Carrige Number", type = 'Type of tram', date = "Date in DD/MM/YYYY format", line = 'Light Rail Line', start='Starting Stop', end = 'Ending Stop', hidemessage='Hide the message from other users, note this will not make the log private.')
@@ -4370,7 +4250,6 @@ async def logNSWTram(ctx, line:str, number: str, type:str, start:str, end:str, d
 ])
 # Canberra Tram Logger
 async def logCanberraTram(ctx, line:str, number: str, type:str, start:str, end:str, date:str='today', hidemessage:bool=False):
-    channel = ctx.channel
     await printlog(date)
     await maintenance_func(ctx)
     async def log():
@@ -4414,7 +4293,7 @@ async def logCanberraTram(ctx, line:str, number: str, type:str, start:str, end:s
         
                 
     # Run in a separate task
-    asyncio.create_task(log())
+    run_in_background(log())
 
 async def station_autocompletion(
     interaction: discord.Interaction,
@@ -4444,7 +4323,6 @@ async def busline_autocompletion(
 @app_commands.autocomplete(line=busline_autocompletion)
 
 async def logBus(ctx, line:str, number: str, start:str, end:str, operator:str='Unknown', date:str='today', type:str='Unknown', notes:str=None, hidemessage:bool=False):
-    channel = ctx.channel
     await ctx.response.defer(ephemeral=hidemessage)
     await printlog(date)
     await maintenance_func(ctx)
@@ -4598,7 +4476,7 @@ async def logBus(ctx, line:str, number: str, start:str, end:str, operator:str='U
         
                 
     # Run in a separate task
-    asyncio.create_task(log(notes,type,operator))
+    run_in_background(log(notes,type,operator))
 
 @trainlogs.command(name='busedit',description='Edit a logged trip')
 @app_commands.choices(mode=[
@@ -4608,7 +4486,7 @@ async def logBus(ctx, line:str, number: str, start:str, end:str, operator:str='U
 @app_commands.autocomplete(start=station_autocompletion)
 @app_commands.autocomplete(end=station_autocompletion)
 @app_commands.describe(date = "Date in DD/MM/YYYY format")
-async def editrow(ctx, id:str, mode:str='bus', line:str='nochange', number:str='nochange', start:str='nochange', end:str='nochange', date:str='nochange', type:str='auto', operator:str='nochange', notes:str='nochange'):
+async def edit_bus_row(ctx, id:str, mode:str='bus', line:str='nochange', number:str='nochange', start:str='nochange', end:str='nochange', date:str='nochange', type:str='auto', operator:str='nochange', notes:str='nochange'):
     await ctx.response.defer()
     await maintenance_func(ctx)
     log_command(ctx.user.id, 'edit-row')
@@ -4833,10 +4711,10 @@ async def userLogs(ctx, mode:str='train', user: discord.User=None, id:str=None):
                                     embed = discord.Embed(title=f"Log `{row[0]}`",colour=lines_dictionary_log_train_map_post_munnel[row[4]][1])
                                 except:
                                     embed = discord.Embed(title=f'Log `{id}`')
-                            embed.add_field(name=f'Set', value="{} ({})".format(row[1], row[2]))
-                            embed.add_field(name=f'Line', value="{}".format(row[4]))
-                            embed.add_field(name=f'Date', value="{}".format(row[3]))
-                            embed.add_field(name=f'Trip', value=f"{row[5]} to {row[6]}")
+                            embed.add_field(name='Set', value="{} ({})".format(row[1], row[2]))
+                            embed.add_field(name='Line', value="{}".format(row[4]))
+                            embed.add_field(name='Date', value="{}".format(row[3]))
+                            embed.add_field(name='Trip', value=f"{row[5]} to {row[6]}")
                             if row[5] != 'N/A' and row[6] != 'N/A':
                                 if getStationDistance(load_station_data("utils/trainlogger/stationDistances.csv"), row[5], row[6]) != 'N/A':
                                     embed.add_field(name='Distance:', value=f'{round(getStationDistance(load_station_data("utils/trainlogger/stationDistances.csv"), row[5], row[6]))}km')
@@ -4935,7 +4813,7 @@ async def userLogs(ctx, mode:str='train', user: discord.User=None, id:str=None):
                 embed=discord.Embed(title='Train Logs', colour=vline_colour)
                 embed.set_author(name=userid.name, url='https://victorianrailphotos.com', icon_url=pfp)
                 embed.add_field(name='Click here to view your logs:', value=f'<#{logsthread.id}>')
-                embed.add_field(name='Click here to view your own logs on the website:', value=f'[Trackpulse Vic Website](https://discord.com/oauth2/authorize?client_id=1214144664513417218&redirect_uri=https%3A%2F%2Ftrackpulsevic.xm9g.net%2Flogs%2Fviewer&response_type=code&scope=identify)')
+                embed.add_field(name='Click here to view your own logs on the website:', value='[Trackpulse Vic Website](https://discord.com/oauth2/authorize?client_id=1214144664513417218&redirect_uri=https%3A%2F%2Ftrackpulsevic.xm9g.net%2Flogs%2Fviewer&response_type=code&scope=identify)')
                 await ctx.response.send_message(embed=embed)
                 await logsthread.send(f'# <:train:1241164967789727744> {userid.name}\'s CSV file', file=file)
                 await logsthread.send(f'# {userid.name}\'s Train Logs')
@@ -4983,11 +4861,11 @@ async def userLogs(ctx, mode:str='train', user: discord.User=None, id:str=None):
                                 embed = discord.Embed(title=f"Log `{sublist[0]}`",colour=lines_dictionary_log_train_map_post_munnel[sublist[4]][1])
                             except:
                                 embed = discord.Embed(title=f"Log {sublist[0]}")
-                        embed.add_field(name=f'Set', value="{} ({})".format(sublist[1], sublist[2]))
-                        embed.add_field(name=f'Line', value="{}".format(sublist[4]))
-                        embed.add_field(name=f'Date', value="{}".format(sublist[3]))
-                        embed.add_field(name=f'Trip Start', value="{}".format(sublist[5]))
-                        embed.add_field(name=f'Trip End', value="{}".format(sublist[6]))
+                        embed.add_field(name='Set', value="{} ({})".format(sublist[1], sublist[2]))
+                        embed.add_field(name='Line', value="{}".format(sublist[4]))
+                        embed.add_field(name='Date', value="{}".format(sublist[3]))
+                        embed.add_field(name='Trip Start', value="{}".format(sublist[5]))
+                        embed.add_field(name='Trip End', value="{}".format(sublist[6]))
                         if sublist[5] != 'N/A' and sublist[6] != 'N/A':
                             if getStationDistance(load_station_data("utils/trainlogger/stationDistances.csv"), sublist[5], sublist[6]) != 'N/A':
                                 embed.add_field(name='Distance:', value=f'{round(getStationDistance(load_station_data("utils/trainlogger/stationDistances.csv"), sublist[5], sublist[6]))}km')
@@ -5054,11 +4932,11 @@ async def userLogs(ctx, mode:str='train', user: discord.User=None, id:str=None):
                             embed = discord.Embed(title=f"Log {sublist[0]}")
                         else:
                             embed = discord.Embed(title=f"Log {sublist[0]}",colour=tram_colour)
-                        embed.add_field(name=f'Set', value="{} ({})".format(sublist[1], sublist[2]))
-                        embed.add_field(name=f'Line', value="{}".format(sublist[4]))
-                        embed.add_field(name=f'Date', value="{}".format(sublist[3]))
-                        embed.add_field(name=f'Trip Start', value="{}".format(sublist[5]))
-                        embed.add_field(name=f'Trip End', value="{}".format(sublist[6]))
+                        embed.add_field(name='Set', value="{} ({})".format(sublist[1], sublist[2]))
+                        embed.add_field(name='Line', value="{}".format(sublist[4]))
+                        embed.add_field(name='Date', value="{}".format(sublist[3]))
+                        embed.add_field(name='Trip Start', value="{}".format(sublist[5]))
+                        embed.add_field(name='Trip End', value="{}".format(sublist[6]))
                         if len(sublist) >= 8:
                             embed.add_field(name='Notes:', value=sublist[7].strip('"'))
                         # embed.set_thumbnail(url=image)
@@ -5069,7 +4947,7 @@ async def userLogs(ctx, mode:str='train', user: discord.User=None, id:str=None):
                             await printlog('no image')
 
                         await logsthread.send(embed=embed)
-                        time.sleep(1)
+                        await asyncio.sleep(1)
             
             # for sydney light rail tram:
             if mode == 'sydney-trams':
@@ -5122,14 +5000,14 @@ async def userLogs(ctx, mode:str='train', user: discord.User=None, id:str=None):
                             embed = discord.Embed(title=f"Log {sublist[0]}")
                         else:
                             embed = discord.Embed(title=f"Log {sublist[0]}",colour=sydney_tram_colour)
-                        embed.add_field(name=f'Set', value="{} ({})".format(sublist[1], sublist[2]))
-                        embed.add_field(name=f'Line', value="{}".format(sublist[4]))
-                        embed.add_field(name=f'Date', value="{}".format(sublist[3]))
-                        embed.add_field(name=f'Trip Start', value="{}".format(sublist[5]))
-                        embed.add_field(name=f'Trip End', value="{}".format(sublist[6]))
+                        embed.add_field(name='Set', value="{} ({})".format(sublist[1], sublist[2]))
+                        embed.add_field(name='Line', value="{}".format(sublist[4]))
+                        embed.add_field(name='Date', value="{}".format(sublist[3]))
+                        embed.add_field(name='Trip Start', value="{}".format(sublist[5]))
+                        embed.add_field(name='Trip End', value="{}".format(sublist[6]))
 
                         await logsthread.send(embed=embed)
-                        time.sleep(1) 
+                        await asyncio.sleep(1) 
             
             # for nsw train:
             if mode == 'sydney-trains':
@@ -5183,14 +5061,14 @@ async def userLogs(ctx, mode:str='train', user: discord.User=None, id:str=None):
                             embed = discord.Embed(title=f"Log {sublist[0]}")
                         else:
                             embed = discord.Embed(title=f"Log {sublist[0]}",colour=sydney_train_colour)
-                        embed.add_field(name=f'Set', value="{} ({})".format(sublist[1], sublist[2]))
-                        embed.add_field(name=f'Line', value="{}".format(sublist[4]))
-                        embed.add_field(name=f'Date', value="{}".format(sublist[3]))
-                        embed.add_field(name=f'Trip Start', value="{}".format(sublist[5]))
-                        embed.add_field(name=f'Trip End', value="{}".format(sublist[6]))
+                        embed.add_field(name='Set', value="{} ({})".format(sublist[1], sublist[2]))
+                        embed.add_field(name='Line', value="{}".format(sublist[4]))
+                        embed.add_field(name='Date', value="{}".format(sublist[3]))
+                        embed.add_field(name='Trip Start', value="{}".format(sublist[5]))
+                        embed.add_field(name='Trip End', value="{}".format(sublist[6]))
 
                         await logsthread.send(embed=embed)
-                        time.sleep(1)     
+                        await asyncio.sleep(1)     
             # for adelaide:
             if mode == 'adelaide-trains':
                 if user == None:
@@ -5241,14 +5119,14 @@ async def userLogs(ctx, mode:str='train', user: discord.User=None, id:str=None):
                             embed = discord.Embed(title=f"Log {sublist[0]}")
                         else:
                             embed = discord.Embed(title=f"Log {sublist[0]}",colour=adelaide_metro_colour)
-                        embed.add_field(name=f'Line', value="{}".format(sublist[4]))
-                        embed.add_field(name=f'Date', value="{}".format(sublist[3]))
-                        embed.add_field(name=f'Trip Start', value="{}".format(sublist[5]))
-                        embed.add_field(name=f'Trip End', value="{}".format(sublist[6]))
-                        embed.add_field(name=f'Number', value="{} ({})".format(sublist[1], sublist[2]))
+                        embed.add_field(name='Line', value="{}".format(sublist[4]))
+                        embed.add_field(name='Date', value="{}".format(sublist[3]))
+                        embed.add_field(name='Trip Start', value="{}".format(sublist[5]))
+                        embed.add_field(name='Trip End', value="{}".format(sublist[6]))
+                        embed.add_field(name='Number', value="{} ({})".format(sublist[1], sublist[2]))
     
                         await logsthread.send(embed=embed)
-                        time.sleep(0.7)
+                        await asyncio.sleep(0.7)
 
             # for adelaide tram:
             if mode == 'adelaide-trams':
@@ -5301,14 +5179,14 @@ async def userLogs(ctx, mode:str='train', user: discord.User=None, id:str=None):
                             embed = discord.Embed(title=f"Log {sublist[0]}")
                         else:
                             embed = discord.Embed(title=f"Log {sublist[0]}",colour=adelaide_tram_colour)
-                        embed.add_field(name=f'Set', value="{} ({})".format(sublist[1], sublist[2]))
-                        embed.add_field(name=f'Line', value="{}".format(sublist[4]))
-                        embed.add_field(name=f'Date', value="{}".format(sublist[3]))
-                        embed.add_field(name=f'Trip Start', value="{}".format(sublist[5]))
-                        embed.add_field(name=f'Trip End', value="{}".format(sublist[6]))
+                        embed.add_field(name='Set', value="{} ({})".format(sublist[1], sublist[2]))
+                        embed.add_field(name='Line', value="{}".format(sublist[4]))
+                        embed.add_field(name='Date', value="{}".format(sublist[3]))
+                        embed.add_field(name='Trip Start', value="{}".format(sublist[5]))
+                        embed.add_field(name='Trip End', value="{}".format(sublist[6]))
 
                         await logsthread.send(embed=embed)
-                        time.sleep(2) 
+                        await asyncio.sleep(2) 
 
             # for perth:
             if mode == 'perth-trains':
@@ -5360,15 +5238,15 @@ async def userLogs(ctx, mode:str='train', user: discord.User=None, id:str=None):
                             embed = discord.Embed(title=f"Log {sublist[0]}")
                         else:
                             embed = discord.Embed(title=f"Log {sublist[0]}",colour=transperth_colour)
-                        embed.add_field(name=f'Line', value="{}".format(sublist[4]))
-                        embed.add_field(name=f'Date', value="{}".format(sublist[3]))
-                        embed.add_field(name=f'Trip Start', value="{}".format(sublist[5]))
-                        embed.add_field(name=f'Trip End', value="{}".format(sublist[6]))
-                        embed.add_field(name=f'Number', value="{} ({})".format(sublist[1], sublist[2]))
+                        embed.add_field(name='Line', value="{}".format(sublist[4]))
+                        embed.add_field(name='Date', value="{}".format(sublist[3]))
+                        embed.add_field(name='Trip Start', value="{}".format(sublist[5]))
+                        embed.add_field(name='Trip End', value="{}".format(sublist[6]))
+                        embed.add_field(name='Number', value="{} ({})".format(sublist[1], sublist[2]))
                         # embed.set_thumbnail(url=image)
     
                         await logsthread.send(embed=embed)
-                        time.sleep(2)  
+                        await asyncio.sleep(2)  
             # for bus:
             if mode == 'bus':
                 if user == None:
@@ -5424,16 +5302,16 @@ async def userLogs(ctx, mode:str='train', user: discord.User=None, id:str=None):
                             for row in reader:
                                 if row[0] == sublist[1] and row[2] == sublist[7]:
                                     plate = row[1]
-                        embed.add_field(name=f'Route', value="{}".format(sublist[4]))
-                        embed.add_field(name=f'Operator', value="{}".format(sublist[7]))
-                        embed.add_field(name=f'Bus Number', value="{}".format(sublist[1]))
+                        embed.add_field(name='Route', value="{}".format(sublist[4]))
+                        embed.add_field(name='Operator', value="{}".format(sublist[7]))
+                        embed.add_field(name='Bus Number', value="{}".format(sublist[1]))
                         try:
-                            embed.add_field(name=f'Bus Plate', value=plate)
+                            embed.add_field(name='Bus Plate', value=plate)
                         except:
                             pass
-                        embed.add_field(name=f'Type', value="{}".format( sublist[2]))
-                        embed.add_field(name=f'Date', value="{}".format(sublist[3]))
-                        embed.add_field(name=f'Trip', value="{} to {}".format(sublist[5],sublist[6]))
+                        embed.add_field(name='Type', value="{}".format( sublist[2]))
+                        embed.add_field(name='Date', value="{}".format(sublist[3]))
+                        embed.add_field(name='Trip', value="{} to {}".format(sublist[5],sublist[6]))
                         if len(sublist) > 8:
                             embed.add_field(name='Notes:', value=sublist[8].strip('"'))
                         try:
@@ -5445,7 +5323,7 @@ async def userLogs(ctx, mode:str='train', user: discord.User=None, id:str=None):
                             pass
         
                         await logsthread.send(embed=embed)
-                        time.sleep(2) 
+                        await asyncio.sleep(2) 
             # for plane:
             if mode == 'flights':
                 if user == None:
@@ -5509,18 +5387,18 @@ async def userLogs(ctx, mode:str='train', user: discord.User=None, id:str=None):
                             embed = discord.Embed(title=f"Log {sublist[0]}")
                         else:
                             embed = discord.Embed(title=f"Log {sublist[0]}",colour=bus_colour)
-                        embed.add_field(name=f'Flight', value=f"{sublist[7]} {sublist[4]}")
-                        embed.add_field(name=f'Date', value="{}".format(sublist[3]))
-                        embed.add_field(name=f'Trip Start', value="{}".format(sublist[5]))
-                        embed.add_field(name=f'Trip End', value="{}".format(sublist[6]))
-                        embed.add_field(name=f'Registration', value="{}".format(sublist[1]))
+                        embed.add_field(name='Flight', value=f"{sublist[7]} {sublist[4]}")
+                        embed.add_field(name='Date', value="{}".format(sublist[3]))
+                        embed.add_field(name='Trip Start', value="{}".format(sublist[5]))
+                        embed.add_field(name='Trip End', value="{}".format(sublist[6]))
+                        embed.add_field(name='Registration', value="{}".format(sublist[1]))
                         if len(sublist) > 8:
                             embed.add_field(name='Notes:', value=sublist[8].strip('"'))
                         embed.set_thumbnail(url=imgURL)
                         embed.add_field(name='Photo', value=f'Photo by {photographer} on [planespotters.net]({url})')
     
                         await logsthread.send(embed=embed)
-                        time.sleep(2)  
+                        await asyncio.sleep(2)  
             # for canberra tram:
             if mode == 'canberra-trams':
                 if user == None:
@@ -5559,20 +5437,19 @@ async def userLogs(ctx, mode:str='train', user: discord.User=None, id:str=None):
                 await ctx.response.send_message(f"Logs will be sent in <#{logsthread.id}>")
                 await logsthread.send(f'# {userid.name}\'s CSV file', file=file)
                 await logsthread.send(f' # {userid.name}\'s Canberra Light Rail Logs')
-                formatted_data = ""
                 for sublist in data:
                     if len(sublist) >= 7:  # Ensure the sublist has enough items                                         
                         #send in thread to reduce spam!
                             # Make the embed
                         embed = discord.Embed(title=f"Log {sublist[0]}",colour=sydney_tram_colour)
-                        embed.add_field(name=f'Tram', value=f"{sublist[2]} {sublist[1]}")
-                        embed.add_field(name=f'Date', value="{}".format(sublist[3]))
-                        embed.add_field(name=f'Line', value="{}".format(sublist[4]))
-                        embed.add_field(name=f'Trip Start', value="{}".format(sublist[5]))
-                        embed.add_field(name=f'Trip End', value="{}".format(sublist[6]))
+                        embed.add_field(name='Tram', value=f"{sublist[2]} {sublist[1]}")
+                        embed.add_field(name='Date', value="{}".format(sublist[3]))
+                        embed.add_field(name='Line', value="{}".format(sublist[4]))
+                        embed.add_field(name='Trip Start', value="{}".format(sublist[5]))
+                        embed.add_field(name='Trip End', value="{}".format(sublist[6]))
                         await logsthread.send(embed=embed)
-                        time.sleep(2)   
-    asyncio.create_task(sendLogs())
+                        await asyncio.sleep(2)   
+    run_in_background(sendLogs())
 
 # log export
 @trainlogs.command(name='export', description='Export your logs in various formats')
@@ -5596,8 +5473,8 @@ async def export(ctx, format:str, mode:str, hidemessage:bool=False,trainspotter:
     await maintenance_func(ctx)
     try:
         await logExport(ctx, format, mode, hidemessage,trainspotter)
-    except FileNotFoundError as e:
-        await ctx.response.send_message(f'You have no logs for that mode!')
+    except FileNotFoundError:
+        await ctx.response.send_message('You have no logs for that mode!')
     except Exception as e:
         await ctx.response.send_message(f"Error: `{e}`")
         
@@ -5798,11 +5675,11 @@ async def statTop(ctx: discord.Interaction, stat: str, mode:str, format: str='l&
                     
                 for i, chunk in enumerate(chunks):
                     await logsthread.send(chunk)
-                    time.sleep(0.7)
+                    await asyncio.sleep(0.7)
                 
             except Exception as e:
                 await ctx.followup.send(f"Error: `{e}`")
-                await log_channel.send(f'Error: ```{e}```\n with trip length run ran by {ctx.user.mention}\n<@{USER_ID}>')
+                await printlog(f'Error: ```{e}```\n with trip length run ran by {ctx.user.mention}\n<@{USER_ID}>')
             finally:
                 return
         
@@ -5866,7 +5743,7 @@ async def statTop(ctx: discord.Interaction, stat: str, mode:str, format: str='l&
                     barChart(csv_filename, stat.title(), f'Top {stat.title()} in {year} ― {userid}' if year !=0 else f'Top {stat.title()} ― {userid}', ctx.user.name, False)
                 await logsthread.send(message, file=discord.File(f'temp/Graph{ctx.user.name}.png'))
             except FileNotFoundError:
-                await logsthread.send(f'User has no logs! {e}')
+                await logsthread.send('User has no logs!')
             except Exception as e:
                 await ctx.followup.send(f"Error: `{e}`")
                 
@@ -5890,7 +5767,7 @@ async def statTop(ctx: discord.Interaction, stat: str, mode:str, format: str='l&
                 dayChart(csv_filename, ctx.user.name)
                 await ctx.followup.send(file=discord.File(f'temp/Graph{ctx.user.name}.png'))
             except FileNotFoundError:
-                ctx.followup.send('User has no logs!')
+                await ctx.followup.send('User has no logs!')
             except Exception as e:
                 await ctx.followup.send(f"Error: `{e}`")
     await sendLogs()
@@ -5911,7 +5788,7 @@ async def termini(ctx):
         await ctx.edit_original_response(embed=embed)
         return
     else:
-        await ctx.response.send_message(f"Termini you have visited:")
+        await ctx.response.send_message("Termini you have visited:")
         split_strings = []
         start = 0
         
@@ -5941,7 +5818,7 @@ async def termini(ctx):
     app_commands.Choice(name='Sprinter', value='Sprinter'),
     app_commands.Choice(name='N Class', value='N Class'),
 ])
-async def sets(ctx, train:str):
+async def completion_sets(ctx, train:str):
     await maintenance_func(ctx)
     userid = ctx.user
     trainTypes = ["X'Trapolis 100", "X'Trapolis 2.0", "Comeng", 'Siemens Nexas', 'HCMT', 'VLocity', 'Sprinter', 'N Class']
@@ -6029,7 +5906,7 @@ async def sets(ctx, train:str):
     app_commands.Choice(name="Metro Tunnel",value="Metro Tunnel"),
     app_commands.Choice(name="City Loop",value="City Loop")
 ])
-async def sets(ctx, line:str):
+async def completion_lines(ctx, line:str):
     await maintenance_func(ctx)
     userid = ctx.user
     trainLines = ["Hurstbridge", "Mernda", "Craigieburn", "Sunbury", "Upfield", "Cranbourne", "Pakenham", "Frankston", "Stony Point", "Werribee", "Williamstown", "Sandringham", "Alamein", "Lilydale", "Glen Waverley", "Belgrave", "Metro Tunnel", "City Loop", "Flemington Racecourse", "All"]
@@ -6097,7 +5974,7 @@ async def sets(ctx, line:str):
     app_commands.Choice(name="South Australia", value="South Australian"),
     app_commands.Choice(name="Western Australia", value="Western Australian"),
 ])
-async def sets(ctx, state:str):
+async def completion_stations(ctx, state:str):
     await maintenance_func(ctx)
     userid = ctx.user
     await ctx.response.defer()
@@ -6219,7 +6096,7 @@ async def accept(ctx, id: int, mode:str, traintype:str, featured:bool=False, not
 
         # If user_id is an email, don't send DM
         if isinstance(user_id, str) and '@' in user_id:
-            m = f'Did not send a message as that user is not from Discord.'
+            m = 'Did not send a message as that user is not from Discord.'
         else:
             user = bot.get_user(int(user_id))
             m = f'sent message confirming to user ID: {user.mention}'
@@ -6798,43 +6675,43 @@ async def viewMaps(ctx, mode: str, no_compression: bool = False):
                 compressed.save(f'cache/{editmode}.png')
             file=discord.File(f'cache/{editmode}.png', filename='map.png')
         if mode == "time_based_variants/log_train_map_pre_munnel.png":
-            embed = discord.Embed(title=f"Former map of the network covered by </log train:1289843416628330506>", color=0xb8b8b8, description="This is a map that is used by a seperate command to show where you have been on the railway network. This is the map that was used before the Metro Tunnel Big Switch on February 1st 2026.")
+            embed = discord.Embed(title="Former map of the network covered by </log train:1289843416628330506>", color=0xb8b8b8, description="This is a map that is used by a seperate command to show where you have been on the railway network. This is the map that was used before the Metro Tunnel Big Switch on February 1st 2026.")
             user = await bot.fetch_user(1002449671224041502)
             pfp = user.avatar.url
             embed.set_author(name="Map by Comeng17", icon_url=pfp)
             await printlog(f"Retrieved /log train map for {ctx.user.name} in {ctx.channel.mention}")
         elif mode == "time_based_variants/log_train_map_post_munnel.png":
-            embed = discord.Embed(title=f"Map of the network covered by </log train:1289843416628330506>", color=0xb8b8b8, description="This is a map that is used by a seperate command to show where you have been on the railway network.")
+            embed = discord.Embed(title="Map of the network covered by </log train:1289843416628330506>", color=0xb8b8b8, description="This is a map that is used by a seperate command to show where you have been on the railway network.")
             user = await bot.fetch_user(1002449671224041502)
             pfp = user.avatar.url
             embed.set_author(name="Map by Comeng17", icon_url=pfp)
             await printlog(f"Retrieved future /log train map for {ctx.user.name} in {ctx.channel.mention}")
         elif mode == "log_adelaide-train_map.png":
-            embed = discord.Embed(title=f"Map of the network covered by </log adelaide-train:1289843416628330506>", color=0xb8b8b8, description="This is a map that is used by a seperate command to show where you have been on the railway network.")
+            embed = discord.Embed(title="Map of the network covered by </log adelaide-train:1289843416628330506>", color=0xb8b8b8, description="This is a map that is used by a seperate command to show where you have been on the railway network.")
             user = await bot.fetch_user(1383350882451587102)
             pfp = user.avatar.url
             embed.set_author(name="Map by deadmemes21_00905", icon_url=pfp)
             await printlog(f"Retrieved Adelaide Trains map for {ctx.user.name} in {ctx.channel.mention}")
         elif mode == "log_sydney-train_map.png":
-            embed = discord.Embed(title=f"Map of the network covered by </log sydney-train:1289843416628330506> (Sydney Metropolitan Network only)", color=0xb8b8b8, description="This is a map that is used by a seperate command to show where you have been on the railway network.")
+            embed = discord.Embed(title="Map of the network covered by </log sydney-train:1289843416628330506> (Sydney Metropolitan Network only)", color=0xb8b8b8, description="This is a map that is used by a seperate command to show where you have been on the railway network.")
             user = await bot.fetch_user(829535993643794482)
             pfp = user.avatar.url
             embed.set_author(name="Map by aperturethefloof", icon_url=pfp)
             await printlog(f"Retrieved Sydney Trains map for {ctx.user.name} in {ctx.channel.mention}")
         elif mode == "log__sydney-train__map.png":
-            embed = discord.Embed(title=f"Map of the network covered by </log sydney-train:1289843416628330506> (NSW Intercity Network only)", color=0xb8b8b8, description="This is a map that is used by a seperate command to show where you have been on the railway network.")
+            embed = discord.Embed(title="Map of the network covered by </log sydney-train:1289843416628330506> (NSW Intercity Network only)", color=0xb8b8b8, description="This is a map that is used by a seperate command to show where you have been on the railway network.")
             user = await bot.fetch_user(829535993643794482)
             pfp = user.avatar.url
             embed.set_author(name="Map by aperturethefloof", icon_url=pfp)
             await printlog(f"Retrieved NSW Intercity map for {ctx.user.name} in {ctx.channel.mention}")
         elif mode == "log___sydney-train___map.png":
-            embed = discord.Embed(title=f"Map of the network covered by </log sydney-train:1289843416628330506> (NSW Regional and Interstate Network only)", color=0xb8b8b8, description="This is a map that is used by a seperate command to show where you have been on the railway network.")
+            embed = discord.Embed(title="Map of the network covered by </log sydney-train:1289843416628330506> (NSW Regional and Interstate Network only)", color=0xb8b8b8, description="This is a map that is used by a seperate command to show where you have been on the railway network.")
             user = await bot.fetch_user(829535993643794482)
             pfp = user.avatar.url
             embed.set_author(name="Map by aperturethefloof", icon_url=pfp)
             await printlog(f"Retrieved NSW Regional map for {ctx.user.name} in {ctx.channel.mention}")
         elif mode == "log_sydney-tram_map.png":
-            embed = discord.Embed(title=f"Map of the network covered by </log sydney-tram:1289843416628330506>", color=0xb8b8b8, description="This is a map that is used by a seperate command to show where you have been on the railway network.")
+            embed = discord.Embed(title="Map of the network covered by </log sydney-tram:1289843416628330506>", color=0xb8b8b8, description="This is a map that is used by a seperate command to show where you have been on the railway network.")
             user = await bot.fetch_user(829535993643794482)
             pfp = user.avatar.url
             embed.set_author(name="Map by aperturethefloof", icon_url=pfp)
@@ -6905,11 +6782,11 @@ async def mapstrips(ctx,mode: str="time_based_variants/log_train_map_post_munnel
                 if global_stats == False:
                     nameextras = f'@{username}'
                 else:
-                    nameextras = f'All'
+                    nameextras = 'All'
                 if train != 'all' and year != 0:
                     nameextras += f' for {train} trains in {year}'
                 elif train != 'all':
-                    nameextras += f' for ' + train.strip("\'")
+                    nameextras += ' for ' + train.strip("\'")
                 elif year != 0:
                     nameextras += f' in {year}'
                 if line != 'All':
@@ -6961,11 +6838,11 @@ async def mapstrips(ctx,mode: str="time_based_variants/log_train_map_post_munnel
                 if global_stats == False:
                     nameextras = f'@{username}'
                 else:
-                    nameextras = f'All'
+                    nameextras = 'All'
                 if train != 'all' and year != 0:
                     nameextras += f' for {train} trains in {year}'
                 elif train != 'all':
-                    nameextras += f' for ' + train.strip("\'")
+                    nameextras += ' for ' + train.strip("\'")
                 elif year != 0:
                     nameextras += f' in {year}'
                 if line != 'All':
@@ -7030,9 +6907,6 @@ async def mapstrips(ctx,mode: str="time_based_variants/log_train_map_post_munnel
 
 # Start the async map generation
     async def safe_generate_map():
-        import os
-        import traceback
-        
         # get memory usage before starting the map generation
         baseline_rss_kb = 0
         try:
@@ -7068,7 +6942,7 @@ async def mapstrips(ctx,mode: str="time_based_variants/log_train_map_post_munnel
                 if command_usage_kb > (4 * 1024 * 1024): 
                     map_task.cancel()
                     
-                    print(f"MEMORY ERROR (EXCEEDED) in map generation")
+                    print("MEMORY ERROR (EXCEEDED) in map generation")
                     
                     error_msg = ("Map Generation ERROR: Memory Limit Reached. Please try again in a few minutes. "
                                  "If you see me again, please know the developers are actively trying to fix this issue. "
@@ -7243,15 +7117,14 @@ async def checklines(ctx, operator: str):
     log_command(ctx.user.id, 'line-status')
 
     # Run the async function in the background
-    asyncio.create_task(run_in_thread(ctx, operator))
+    run_in_background(run_in_thread(ctx, operator))
 
 async def run_in_thread(ctx, operator):
     statuses = [f'{datetime.now()}']
-    log_channel = bot.get_channel(int(config['STARTUP_CHANNEL_ID']))
 
     # Process metro lines
     if operator == 'metro':
-        embed_metro = discord.Embed(title=f'<:train:1241164967789727744> Metro Line Status', color=metro_colour, timestamp=discord.utils.utcnow())
+        embed_metro = discord.Embed(title='<:train:1241164967789727744> Metro Line Status', color=metro_colour, timestamp=discord.utils.utcnow())
         lines = ['Alamein', 'Belgrave', 'Craigieburn', 'Cranbourne', 'Mernda', 'Frankston', 'Glen%20Waverley', 'Hurstbridge', 'Lilydale', 'Pakenham', 'Sandringham', 'Stony%20Point', 'Sunbury', 'Upfield', 'Werribee', 'Williamstown']
         
         # Process each line in a separate background thread to avoid blocking
@@ -7287,7 +7160,7 @@ async def run_in_thread(ctx, operator):
     # Process V/Line lines
     # Made by Comeng17
     elif operator == 'vline':
-        embed_vline = discord.Embed(title=f'<:vline:1241165814258729092> V/Line Line Status', color=vline_colour, timestamp=discord.utils.utcnow())
+        embed_vline = discord.Embed(title='<:vline:1241165814258729092> V/Line Line Status', color=vline_colour, timestamp=discord.utils.utcnow())
         lines = ['Geelong - Melbourne', 'Warrnambool - Melbourne via Apollo Bay & Geelong', 'Ballarat-Wendouree - Melbourne via Melton', 'Ararat - Melbourne via Ballarat', 'Maryborough - Melbourne via  Ballarat', 'Bendigo - Melbourne via Gisborne', 'Echuca-Moama - Melbourne via Bendigo or Heathcote', 'Swan Hill - Melbourne via Bendigo', 'Seymour - Melbourne via Broadmeadows', 'Shepparton - Melbourne via Seymour', 'Albury - Melbourne via Seymour', 'Traralgon - Melbourne via Morwell & Moe & Pakenham', 'Bairnsdale - Melbourne via Sale & Traralgon']
         
         for line in lines:
@@ -7329,7 +7202,7 @@ async def run_in_thread(ctx, operator):
         await printlog(f'ERROR: {e}')
 
     with open('logs.txt', 'a') as file:
-        file.write(f"LINE STATUS CHECKED MANUALLY\n")
+        file.write("LINE STATUS CHECKED MANUALLY\n")
         
     with open('utils/line-status-data.csv', mode='a', newline='') as file:
         writer = csv.writer(file)
@@ -7339,7 +7212,7 @@ async def run_in_thread(ctx, operator):
 @app_commands.describe(train="A carriage number on the train to send, eg 860M", channel="The channel to send the run to")
 async def add_schedule(ctx, train: str, channel: discord.TextChannel):
     await maintenance_func(ctx)
-    if ctx.user.guild_permissions.administrator:
+    if isinstance(ctx.user, discord.Member) and ctx.user.guild_permissions.administrator:
         log_command(ctx.user.id, 'add-schedule')
         await ctx.response.defer()
         await trainTimleyFetcherAdd(ctx, train, channel, 10)
@@ -7349,8 +7222,8 @@ async def add_schedule(ctx, train: str, channel: discord.TextChannel):
     
 @schedule.command(name="remove", description="Remove a train to make its run not be send in the channel.")
 @app_commands.describe(train="The carriage number of the train to stop sending, eg 860M", channel="The channel to stop sending the run to.")
-async def add_schedule(ctx, train: str, channel: discord.TextChannel):
-    if ctx.user.guild_permissions.administrator:
+async def remove_schedule(ctx, train: str, channel: discord.TextChannel):
+    if isinstance(ctx.user, discord.Member) and ctx.user.guild_permissions.administrator:
         log_command(ctx.user.id, 'remove-schedule')
         await ctx.response.defer()
         await maintenance_func(ctx)
@@ -7375,7 +7248,7 @@ async def about(ctx):
     embed = discord.Embed(title="About", description=f"TrackPulse Vic is a Discord bot designed for users to log their train, tram or bus trips across Victoria, New South Wales, South Australia and Western Australia, allowing you to keep track of what transport you have taken and when. It also includes other features such as real-time tracking for Metro Trains Melbourne, upcoming departures for Melbourne stations and the ability to search for information on specific trains, and also fun games for you to play with your friends.\nOnline Since <t:{uptime}:R>", color=discord.Color.blue())
     embed.add_field(name="Developed by", value="[Comeng17](https://github.com/Comeng17)", inline=True)
     embed.add_field(name="Created by", value="[Billy Evans](https://xm9g.net/)", inline=True)
-    embed.add_field(name="Contributions by",value=f'[domino6658](https://github.com/domino6658)\n[AshKmo](https://github.com/AshKmo)\n[Richy](https://github.com/Richy023)\n[minirobinbin](https://github.com/minirobinbin)\n[NebulaFire](https://github.com/NebulaInferno)\nCaroline Springs (hosting)\nAperture (NSW train info)\n',inline=True)
+    embed.add_field(name="Contributions by",value='[domino6658](https://github.com/domino6658)\n[AshKmo](https://github.com/AshKmo)\n[Richy](https://github.com/Richy023)\n[minirobinbin](https://github.com/minirobinbin)\n[NebulaFire](https://github.com/NebulaInferno)\nCaroline Springs (hosting)\nAperture (NSW train info)\n',inline=True)
     embed.add_field(name='Photos sourced from',value="[Victorian Rail Photos](https://victorianrailphotos.com/)")
     embed.add_field(name="Data Sources", value="[Transport Victoria](https://www.ptv.vic.gov.au/)\n", inline=True)
     embed.add_field(name='Website', value='https://trackpulsevic.xm9g.net')
@@ -7435,7 +7308,7 @@ async def yearinreview(ctx, year: int=2025):
         except Exception as e:
             await ctx.edit_original_response(embed=discord.Embed(title="Error", description=f"An error occurred while fetching data: {e}"))
         
-    asyncio.create_task(yir())
+    run_in_background(yir())
 
 @bot.command()
 @commands.guild_only()
@@ -7650,7 +7523,6 @@ async def analytics(ctx,mode: str=None, user: discord.Member=None):
             #     await ctx.send(f"```{output}```")
             
         elif user == None:
-            all_files = []
             folder_path = 'utils/stats/data'
 
             command_counts = []
@@ -7820,7 +7692,7 @@ async def syncdb(ctx, ):
         await printlog(f"Downloading trainset data from {csv_url} to `{save_location}`")
         try:
             await download_csv(csv_url, save_location)
-            await ctx.send(f"Success downloading trainsets.csv!")
+            await ctx.send("Success downloading trainsets.csv!")
         except Exception as e:
             await ctx.send(f"Error downloading trainsets.csv: `{e}`")
 
@@ -7831,7 +7703,7 @@ async def syncdb(ctx, ):
         await printlog(f"Downloading tramset data from {tram_url} to `{tram_save_location}`")
         try:
             await download_csv(tram_url, tram_save_location)
-            await ctx.send(f"Success downloading tramsets.csv!")
+            await ctx.send("Success downloading tramsets.csv!")
         except Exception as e:
             await ctx.send(f"Error downloading tramsets.csv: `{e}`")
 
@@ -7842,7 +7714,7 @@ async def syncdb(ctx, ):
         await printlog(f"Downloading busset data from {bus_url} to `{bus_save_location}`")
         try:
             await download_csv(bus_url, bus_save_location)
-            await ctx.send(f"Success downloading bussets.csv!")
+            await ctx.send("Success downloading bussets.csv!")
         except Exception as e:
             await ctx.send(f"Error downloading bussets.csv: `{e}`")
     else:
@@ -7856,13 +7728,13 @@ async def synclists(ctx):
         await printlog("Downloading stop name data from TV")
         await ctx.send("Downloading stop name data from TV")
         try:
-            downloader_function(0)
+            await asyncio.to_thread(downloader_function, 0)
             await ctx.send("Metro stop data downloaded")
-            downloader_function(1)
+            await asyncio.to_thread(downloader_function, 1)
             await ctx.send("Tram stop data downloaded")
-            downloader_function(2)
+            await asyncio.to_thread(downloader_function, 2)
             await ctx.send("Bus stop data downloaded")
-            downloader_function(3)
+            await asyncio.to_thread(downloader_function, 3)
             await ctx.send("V/Line stop data downloaded")
             await ctx.send("Success!")
         except Exception as e:
@@ -7876,14 +7748,15 @@ async def synclists(ctx):
 async def restart(ctx):
     if ctx.author.id in admin_users:
         log_command(ctx.author.id, 'restart')
-        await ctx.send(f"Restarting bot")
+        await ctx.send("Restarting bot")
         await printlog("Restarting bot")
-        
+
+        global restart_requested
+        restart_requested = True
         with open('restart.txt', 'w') as file:
             file.write(str(ctx.channel.id))
-        await bot.close()
         await stop_webserver()
-        os.system('python bot.py')
+        await bot.close()
 
     else:
         await printlog(f'{str(ctx.author.id)} tried to restart the bot.')
@@ -7893,19 +7766,19 @@ async def restart(ctx):
 async def maintenancemode(ctx):
     if ctx.author.id in admin_users:
         log_command(ctx.author.id, 'maintenance')
-        await ctx.send(f"Toggling Maintenance Mode")
+        await ctx.send("Toggling Maintenance Mode")
         await printlog("Toggling Maintenance Mode")
         global MAINTENANCE_MODE
         MAINTENANCE_MODE = not(MAINTENANCE_MODE)
         if MAINTENANCE_MODE:
             with open('maintenance.txt', 'w') as file:
                 file.write(":3")
-            await ctx.send(f"Maintenance Mode On")
+            await ctx.send("Maintenance Mode On")
             await printlog("Maintenance Mode On")
         else:
             with open('maintenance.txt', 'w') as file:
                 file.write("")
-            await ctx.send(f"Maintenance Mode Off")
+            await ctx.send("Maintenance Mode Off")
             await printlog("Maintenance Mode Off")
 
     else:
@@ -7916,10 +7789,10 @@ async def maintenancemode(ctx):
 async def maintenancequery(ctx):
     log_command(ctx.author.id, 'maintenance')
     if MAINTENANCE_MODE:
-        await ctx.send(f"Maintenance Mode On")
+        await ctx.send("Maintenance Mode On")
         await printlog("Maintenance Mode On")
     else:
-        await ctx.send(f"Maintenance Mode Off")
+        await ctx.send("Maintenance Mode Off")
         await printlog("Maintenance Mode Off")
 
 
@@ -7927,7 +7800,7 @@ async def maintenancequery(ctx):
 async def shutdown(ctx):
     if ctx.author.id in admin_users:
         log_command(ctx.author.id, 'shutdown')
-        await ctx.send(f"Shutting down bot")
+        await ctx.send("Shutting down bot")
         await printlog("Shutting down bot")
         
         await bot.close()
@@ -7949,12 +7822,12 @@ async def update(ctx):
                 directory = Path(__file__).parents[0]
                 directory = git.cmd.Git(directory)
                 try:
-                    directory.stash('save')  # Stash local changes
+                    await asyncio.to_thread(directory.stash, 'save')  # Stash local changes
                 except Exception as e:
                     await printlog(f"Potential Error: ```{e}```")
-                directory.pull()
+                await asyncio.to_thread(directory.pull)
                 try:
-                    directory.stash('pop')  # Restore stashed changes
+                    await asyncio.to_thread(directory.stash, 'pop')  # Restore stashed changes
                 except Exception as e:
                     await printlog(f"Potential Error: ```{e}```")
 
@@ -7974,7 +7847,7 @@ async def update(ctx):
 async def deletecache(ctx):
     if ctx.author.id in admin_users:
         log_command(ctx.author.id, 'deletecache')
-        await ctx.send(f"Deleting Cache")
+        await ctx.send("Deleting Cache")
         await printlog("Deleting Cache")
         folder_path = "cache"
         for filename in os.listdir(folder_path): 
@@ -7982,8 +7855,8 @@ async def deletecache(ctx):
             try:
                 if os.path.isfile(file_path):
                     os.remove(file_path)  
-                elif os.path.isdir(file_path):  
-                    os.rmdir(file_path)  
+                elif os.path.isdir(file_path):
+                    shutil.rmtree(file_path)  
             except Exception as e:  
                 print(f"Error deleting {file_path}: {e}")
         await ctx.send("The cache has successfully been deleted")
@@ -8004,3 +7877,10 @@ async def deletecache(ctx):
 
 # important
 bot.run(BOT_TOKEN)
+
+if restart_requested:
+    # bot.run() has returned, so hand over to a fresh process
+    if os.name == 'nt':
+        subprocess.Popen([sys.executable] + sys.argv)
+        sys.exit(0)
+    os.execv(sys.executable, [sys.executable] + sys.argv)

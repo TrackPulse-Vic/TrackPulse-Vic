@@ -94,7 +94,7 @@ def getlineEmoji(type):
     if type == "Alamein":
         return('<:Alamein1:1298191533820084285><:Alamein2:1298191535854194720><:Alamein3:1298191746915893309>')
     if type == "Belgrave":
-        return('<:Belgrave1:1298192329995456534><:Belgrave2:1298192428599083070><:Belgrave3:1298192440712499231>')
+        return('<:Belgrave1:1580784370564997220><:Belgrave2:1580784368035823666><:Belgrave3:1580784365087236146>')
     if type == "Craigieburn":
         return('<:Craigieburn1:1299289280388272209><:Craigieburn2:1299289282761982032><:Craigieburn3:1299289284901081118><:Craigieburn4:1299289287782694922>')
     if type == "Cranbourne":
@@ -133,23 +133,23 @@ def getlineEmoji(type):
 def getMapEmoji(line, type):
     if line == "Lilydale" or line =="Belgrave" or line =="Alamein" or line =='Glen Waverley':
         if type == "terminus":
-            return('<:bt:1319982837348438067>')
+            return('<:bt:1580769425546543235>')
         if type == "terminus2":
-            return('<:bt2:1320227114879946833>')
+            return('<:bt2:1580772069027749959>')
         if type == "stop":
-            return('<:bst:1319980922497536040>')
+            return('<:bst:1580769533986209803>')
         if type == "interchange":
-            return('<:bi:1320141641650016337>')
+            return('<:bi:1580771466688069784>')
         if type == "cont1":
             return('<:bbr:1320142969860263976>')
         if type == "cont2":
             return('<:bbr2:1320142972171587746>')
         if type == 'skipped':
-            return('<:be:1322709966758350848>')
+            return('<:be:1580771525374513283>')
         if type == 'interchange_first':
-            return('<:bit:1322897569042399243>')
+            return('<:bit:1580771429220360402>')
         if type == 'interchange_last':
-            return('<:bit2:1322897579683479576>')
+            return('<:bit2:1580771387721646080>')
         else:
             return '⚠'
         
@@ -375,21 +375,21 @@ def getMapEmoji(line, type):
     
 def getEmojiForDeparture(trainType):
     if trainType == "6 Car Comeng":
-        return('<:edi:1325040436946931754> x6')
+        return('<:EDIComeng:1214140064653639712>/<:AlstomComeng:1214140062187388968> x6')
     elif trainType == "3 Car Comeng":
-        return('<:edi:1325040436946931754> x3')
+        return('<:EDIComeng:1214140064653639712>/<:AlstomComeng:1214140062187388968> x3')
     elif trainType == "6 Car Siemens":
-        return('<:siemens:1325040408866193449> x6')
+        return('<:SiemensNexas:1214140058056130590> x6')
     elif trainType == "3 Car Siemens":
-        return('<:siemens:1325040408866193449> x3')  
-    elif trainType == "6 Car Xtrapolis":
-        return('<:xtrap:1325040397688377364> x6')
-    elif trainType == "3 Car Xtrapolis":
-        return('<:xtrap:1325040397688377364> x3') 
+        return('<:SiemensNexas:1214140058056130590> x3')
+    elif trainType == "6 Car X'Trapolis":
+        return('<:Xtrapolis100:1214140054122004510> x6')
+    elif trainType == "3 Car X'Trapolis":
+        return('<:Xtrapolis100:1214140054122004510> x3') 
     elif trainType == "7-car HCMT":
         return('<:hcmt:1325040456496713768> x7')
     elif trainType == "Sprinter":
-        return('<:sprinter:1325040386913075200>')
+        return('<:Sprinter:1214140042486747166>')
     else:
         return(trainType)
     
@@ -397,13 +397,13 @@ def getTrainTypeEmoji(trainType):
     if trainType == "Comeng":
         return('<:EDIComeng:1214140064653639712> <:AlstomComeng:1214140062187388968>')
     elif trainType == "Siemens Nexas":
-        return('<:siemens:1325040408866193449>')
+        return('<:SiemensNexas:1214140058056130590>')
     elif trainType == "X'Trapolis 100":
-        return('<:xtrap:1325040397688377364>')
+        return('<:Xtrapolis100:1214140054122004510>')
     elif trainType == "HCMT":
-        return('<:hcmt:1325040456496713768>')
+        return('<:hcmt:1580761126759702638>')
     elif trainType == "Sprinter":
-        return('<:sprinter:1325040386913075200>')
+        return('<:Sprinter:1214140042486747166>')
     elif trainType == "VLocity":
         return('<:VLocity:1214140045133348906>')
     elif trainType == 'N Class':
