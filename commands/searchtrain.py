@@ -15,6 +15,9 @@ from utils.trainlogger.stats import checkTrainRidden
 from utils.trainset import setNumber
 from utils.unixtime import convert_iso_to_unix_time, convert_times
 
+# Train types that get a live trip map
+mapTrainTypes = ['HCMT', "X'Trapolis 100", 'Alstom Comeng', 'EDI Comeng', 'Siemens Nexas']
+
 async def addmap(embed_update, mapEmbedUpdate, train, set, type, interchange_stations):
     try:
         # Generate the map asynchronously
@@ -26,23 +29,32 @@ async def addmap(embed_update, mapEmbedUpdate, train, set, type, interchange_sta
             location = getTrainLocation(set)
         line = ""
         print(f"Location: {location}")
+
+        if not location:
+            await mapEmbedUpdate.edit(content=f"No trip data available for {train}", embed=None)
+            return
+
         url = convertTrainLocationToGoogle(location)
+        stoppingPattern = None
         try:
             stoppingPattern = getStoppingPatternFromCar(location)
         except Exception as e:
-            await embed_update.reply(content=f'An error has occurred while searching for this trains run.')
+            print(f'Error getting stopping pattern: {e}')
         print(f"STOPPING PATTERN: {stoppingPattern}")
-        try:
-            if location is not None:
-                for item in location:
-                    latitude = item['vehicle_position']['latitude']
-                    longitude = item['vehicle_position']['longitude']
-                    line = get_route_name(item['route_id'])
-                    geopath=''
-                    # geopath = getGeopath(item["run_ref"])
-                    # print(f'geopath: {geopath}')
+        if stoppingPattern is None:
+            await mapEmbedUpdate.edit(content='An error has occurred while searching for this trains run.', embed=None)
+            return
 
-                await makeMapv2(latitude,longitude, train, geopath) 
+        try:
+            for item in location:
+                latitude = item['vehicle_position']['latitude']
+                longitude = item['vehicle_position']['longitude']
+                line = get_route_name(item['route_id'])
+                geopath=''
+                # geopath = getGeopath(item["run_ref"])
+                # print(f'geopath: {geopath}')
+
+            await makeMapv2(latitude,longitude, train, geopath)
         except Exception as e:
             await mapEmbedUpdate.edit(content='No trip data available.', embed=None)
             print(f'ErROR: {e}')
@@ -91,7 +103,7 @@ async def addmap(embed_update, mapEmbedUpdate, train, set, type, interchange_sta
                                         emoji_type = "stop"
                                 stopEntry = f'{getMapEmoji(line, emoji_type)} {stop_name} - {convert_iso_to_unix_time(stop_time)} {delay_str}'
 
-                        
+
                         # Add newline for formatting
                         stopEntry += '\n'
 
@@ -115,13 +127,13 @@ async def addmap(embed_update, mapEmbedUpdate, train, set, type, interchange_sta
                         if fieldCounter > 0:  # Not the first field
                             stopsString = f'{getMapEmoji(line, "cont2")}\n{stopsString}'
                         runDisplay = discord.ui.TextDisplay(stopsString)
-                    
+
                     mapGallery = discord.ui.MediaGallery(discord.MediaGalleryItem(f'attachment://{train}-map.png'))
                     footer = discord.ui.TextDisplay('-# Maps © Thunderforest, Data © OpenStreetMap contributors')
 
                 # Delete the old message
                 await mapEmbedUpdate.delete()
-                
+
                 # Send a new message with the file and embed
                 class RunView(discord.ui.LayoutView):
                     container = RunContainer(id=2)
@@ -132,23 +144,23 @@ async def addmap(embed_update, mapEmbedUpdate, train, set, type, interchange_sta
             print(f"Error: Map file '{file_path}' not found.")
     except Exception as e:
         await embed_update.reply(f'There was an error generating the map:\n```{e}```')
-        print(f'Error:\n```{e}```')  
+        print(f'Error:\n```{e}```')
 
 async def searchTrainCommand(ctx, train: str, hide_run_info:bool=False, metro_colour=0x0072ce, vline_colour=0x8f1a95, ptv_grey=0x333434, interchange_stations=None,lines_dictionary_main=None):
     await ctx.response.defer()
-    
+
     log_command(ctx.user.id, 'train-search')
     # await ctx.response.send_message(f"Searching, trip data may take longer to send...")
     channel = ctx.channel
     type = trainType(train)
     set = setNumber(train.upper())
-    
+
     metroTrains = ['HCMT', "X'Trapolis 100", 'Alstom Comeng', 'EDI Comeng', 'Siemens Nexas', "X'Trapolis 2.0"]
     vlineTrains = ['VLocity', 'Sprinter', 'N Class']
-   
+
     print(f'set: {set}')
     print(f"TRAINTYPE {type}")
-    
+
     # get colour for the embed
     if type in metroTrains:
         colour = metro_colour
@@ -156,7 +168,7 @@ async def searchTrainCommand(ctx, train: str, hide_run_info:bool=False, metro_co
         colour = vline_colour
     else:
         colour = None
-    
+
     if type is None or set is None:
        await ctx.edit_original_response(content="Train not found")
     else:
@@ -166,14 +178,14 @@ async def searchTrainCommand(ctx, train: str, hide_run_info:bool=False, metro_co
         # except:
         #     await ctx.edit_original_response(content="Train not found")
         #     return
-        
+
         # embed = discord.Embed(title=f"{train.upper()}:", color=colour)
-        # embed.add_field(name='\u200b', value=f'{setEmoji(type)}\u200b', inline=False) 
+        # embed.add_field(name='\u200b', value=f'{setEmoji(type)}\u200b', inline=False)
         class InfoContainer(discord.ui.Container):
             aboveheading = discord.ui.TextDisplay(f'-# Result for {train.upper()}:')
             heading = discord.ui.TextDisplay(f'# {type} `{set[:-1] if set.endswith("-") else set}`')
             # section = discord.ui.Section(accessory=discord.ui.Thumbnail(getIcon(type))).add_item(discord.ui.TextDisplay("Text in a section"))
-            
+
             try:
             # if type in ["X'Trapolis 2.0", 'HCMT', "X'Trapolis 100", 'Alstom Comeng', 'EDI Comeng', 'Siemens Nexas','VLocity', 'Sprinter', 'N Class', 'Y Class', "T Class", "S Class (Diesel)"]:
                 information = trainData(set)
@@ -181,39 +193,39 @@ async def searchTrainCommand(ctx, train: str, hide_run_info:bool=False, metro_co
                 infoData=''
                 if information[5]:
                     infoData+=f'\n- **Name:** {information[5]}\n'
-                    
+
                 if information[2]:
                     infoData+=f'- **Entered Service:** {information[2]}\n'
-                    
+
                 if information[3]:
                     infoData+=f'- **Status:** {information[3]}\n'
-                
+
                 if information[4]:
                     infoData+=f'- **Notes:** {information[4]}\n'
                 if information[7]:
                     infoData+=f'- **Interior:** {information[7]}\n'
-                
+
                 if information[9]:
                     infoData+=f'- **Operator:** {information[9]}\n'
-                
+
                 if information[8]:
                     infoData+=f'- **Gauge:** {information[8]}\n'
-                
+
                 if information[1]:
                     liverydisplay = discord.ui.TextDisplay(f'**Livery:** {information[1]}')
-                    
-            
+
+
                 fPath = f'utils/trainlogger/userdata/{ctx.user.id}.csv'
                 result, log_ids = checkTrainRidden(set, fPath)
                 if result:
                     log_ids_str = ', '.join([f'`{id}`' for id in log_ids])
                     infoData += f'\n\nYou have been on this train before (Log IDs: {log_ids_str})'
-                    
+
                 infofield = discord.ui.TextDisplay(f'## **Information:**\n{infoData}')
             except Exception as e:
                 print(f"Error: {e}")
                 infofield = discord.ui.TextDisplay(f'**Information:** None available')
-                        
+
             # train image
             image, credits = getImage(train.upper())
 
@@ -230,23 +242,16 @@ async def searchTrainCommand(ctx, train: str, hide_run_info:bool=False, metro_co
             if type in metroTrains:
                 embed.add_field(name='<a:botloading2:1261102206468362381> Loading trip data', value='⠀')
                 """
-        # send it 
+        # send it
         class TestView(discord.ui.LayoutView):
             container = InfoContainer(id=1, accent_color=colour)
 
         embed_update = await ctx.edit_original_response(view=TestView())
 
-        if type in metroTrains or type in vlineTrains and not hide_run_info:
-            # map thing
+        # Only types that actually get a trip map should show the loading message
+        if type in mapTrainTypes and not hide_run_info:
             mapEmbed = discord.Embed(title=f"Trip Information for {train.upper()}:", color=metro_colour)
             mapEmbed.add_field(name='<a:botloading2:1261102206468362381> Loading Trip Data', value='⠀')
             mapEmbedUpdate = await ctx.channel.send(file=None, embed=mapEmbed)
-        
-        
-        # Run transportVicSearch in a separate thread
-        
-        if type in ['HCMT', "X'Trapolis 100", 'Alstom Comeng', 'EDI Comeng', 'Siemens Nexas'] and not hide_run_info:
+
             asyncio.create_task(addmap(embed_update, mapEmbedUpdate, train.upper(), set, type, interchange_stations))
-            # loop = asyncio.get_event_loop()
-            # task = loop.create_task(transportVicSearch_async(ctx, train.upper(), embed, embed_update))
-            # await task
